@@ -44,7 +44,13 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 
 ## 6. Input & gestures
 - Modes: Pan, Draw(tool), Measure(line|area), Select. Mode chip always visible.
-- Stylus (`PointerDeviceKind.stylus/invertedStylus`) = draw/erase. Finger = pan by default; setting "Finger draws" (default off). 2-finger = pan/zoom always, cancels live stroke.
+- **Draw-input setting** `DrawInput { stylusOnly, stylusAndFinger, fingerOnly }`, persisted, quick toggle in toolbar. Default: `stylusOnly` if a stylus has been seen (or `InputDevice` reports SOURCE_STYLUS), else `stylusAndFinger`.
+- Classification by `PointerEvent.kind`: `stylus` (S Pen tip), `invertedStylus` (S Pen eraser end/button-eraser), `touch`, `mouse`. Fallback native channel reading `MotionEvent.getToolType()` (TOOL_TYPE_STYLUS/ERASER/FINGER/PALM) if Flutter kind is unreliable on Samsung — verify on a real Galaxy Tab S + S Pen in Phase 0.
+- `stylusOnly`: touch never draws/edits; touch = pan, pinch-zoom, rotate only. Tool taps on UI still work with finger. Hover shows brush ring (S Pen hover supported via `PointerHoverEvent`).
+- S Pen side button (`kPrimaryStylusButton`): configurable — default = temporary eraser/select; secondary action = undo. Pressure (`pressure`) optional: width modulation for freehand (setting, default off).
+- Samsung Air Actions (S Pen Remote SDK): out of MVP, post-MVP option; Bluetooth remote clicks could map to undo/next tool.
+- Mixed-input case (`stylusAndFinger`): palm rule below applies; finger-down while stylus in range ignored.
+- 2-finger = pan/zoom/rotate always, cancels live stroke.
 - Palm rule: ignore touches while stylus hovering or ≤300ms after pen-up; honor Android `TOOL_TYPE_PALM`/`ACTION_CANCEL`. Do **not** rely on `PointerEvent.size`.
 - Gesture arena arbitration with flutter_map: custom `Listener` layer above map; disable map interactions when drawing; test on devices.
 - Polygon/line: tap vertices; "Done" + "Back vertex" chips; stylus double-tap = undo.
@@ -82,7 +88,7 @@ Drift tables: `project`, `layer(order_idx)`, `feature(id, layer_id, type, geom_b
 - Unit: geodesy vs GeographicLib/GeodTest data (length ≤0.01%, area ≤0.5%); known areas (1° cell, polar cap, antimeridian polygon); label LOD as pure functions; size model; command merge.
 - Property/fuzz: no NaN, area ≥0, serialization round-trip, DP keeps endpoints.
 - Persistence: kill-process (`adb shell am kill`), rollback, migration.
-- Gesture: scripted PointerEvent streams (stylus, touch, palm, 2-finger cancel, handoff).
+- Gesture: scripted PointerEvent streams (stylus, inverted stylus, touch, palm, 2-finger cancel, handoff) for each DrawInput mode; assert touch never draws in stylusOnly. Manual device test on Galaxy Tab + S Pen.
 - Tile: fake server with errors/delays/429.
 - Goldens: pinned fonts, single CI platform, loose tolerance.
 - CI (GitHub Actions): analyze, unit, golden, emulator integration, build aab; nightly perf; dependency/license check.

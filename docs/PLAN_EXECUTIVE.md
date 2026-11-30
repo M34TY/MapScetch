@@ -16,13 +16,14 @@ Tablet-first Android app to **draw on top of real maps**. Functional field UI. Q
 | 6 | Editing | Undo/redo, back-one-vertex, select + move + delete one feature, eraser = delete feature | Full vertex edit |
 | 7 | Projects | List/new/rename/delete, autosave, crash-safe | Cloud sync |
 | 8 | Field basics | Locate-me, map rotation + compass reset, scale bar, attribution, offline banner, share screenshot | Offline tile packs, GeoJSON export (v1.1) |
+| 8b | Input modes | **Draw input switch: Stylus only (S Pen) / Stylus + finger / Finger only.** Quick toggle next to mode chip. S Pen detected + side button + eraser end. Finger always pans/zooms/rotates in Stylus-only mode. | S Pen Air Actions (Samsung SDK) |
 | 9 | Accessibility | 48dp targets, dark + high-contrast (sun) theme, left-hand mode, TalkBack labels | |
 
 Offline: drawing works without network (tiles cached read-through within provider terms). Downloadable tile packs = later (likely paid Pro feature).
 
 ## 3. UX highlights (from review)
 - Vertical tool strip on screen edge (left; mirrors in left-hand mode). Size + color on same edge. Undo/redo bottom-left.
-- Always-visible **mode chip** (Pan / Draw / Measure). Stylus draws; finger pans by default ("Finger draws" setting).
+- Always-visible **mode chip** (Pan / Draw / Measure). Draw-input switch: **Stylus only / Stylus + finger / Finger only** (default Stylus only when an S Pen is detected, else Stylus + finger).
 - **Active-layer chip** in top bar (name, color, lock); warning if drawing on hidden/locked layer.
 - Basemap picker = thumbnail sheet; unavailable regions greyed out.
 - Measure labels ≥14sp, pill background; tap label → detail card (segments, copy, unit toggle).
