@@ -79,7 +79,7 @@ Drift tables: `project`, `layer(order_idx)`, `feature(id, layer_id, type, geom_b
 - Migration tests with fixtures per schema version.
 
 ## 11. Performance gates (Phase 0 spike, then CI nightly)
-- Reference device: Galaxy Tab A8-class (low-end), plus mid-range + flagship baseline.
+- **Primary device: Samsung Galaxy Tab S9+** (Snapdragon 8 Gen 2, 12.4" 2800x1752 AMOLED, 120Hz, 12GB, S Pen in box). Target 120Hz where achievable (p90 raster <8ms), 60Hz hard floor. **Floor device: Galaxy Tab A8-class** (p90 <16ms) for lower-end support. Android 14/One UI 6+; S Pen hover/button/pressure tested here in Phase 0.
 - Fixtures: 1k/5k/20k vertices, zoom 5–20, 3 layers. `flutter drive --profile` timeline; p90 raster <16ms, <1% jank; p95 frame <12ms spike target.
 - Stylus latency p95 <50ms; PSS <300MB after 10-min pan; flat trend.
 - **Go/no-go**: fail → static-layer raster cache; still fail → MapLibre adapter.

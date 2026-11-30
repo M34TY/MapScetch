@@ -80,7 +80,7 @@ Prices/ToS to be re-verified before commit.
 Impact of rotation: more input/test work, compass-reset button, labels stay upright, +1-2 weeks (now ~15-20 weeks total).
 
 ## 9. Success criteria (measurable)
-- p90 raster <16ms, <1% jank, at 5k visible / 20k total vertices on reference tablet (Tab A8-class).
+- p90 raster <16ms, <1% jank, at 5k visible / 20k total vertices on Galaxy Tab S9+ (target 120Hz; 60Hz floor) and Tab A8-class floor device.
 - Stylus ink latency p95 <50ms.
 - Length error ≤0.01%, area ≤0.5% vs GeographicLib reference data.
 - Memory PSS <300MB after 10-min session.
