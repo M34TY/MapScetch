@@ -1,4 +1,4 @@
-# MapScetch — Executive Plan (v0.2, after expert review)
+# MapScetch — Executive Plan (v0.2.1, decisions recorded)
 
 Reviewed by: UX designer, system architect, product/licensing advisor, QA/performance engineer. Technical detail: `PLAN_TECHNICAL.md`.
 
@@ -15,7 +15,7 @@ Tablet-first Android app to **draw on top of real maps**. Functional field UI. Q
 | 5 | Layers | Multiple layers, active chip in top bar, hamburger panel (right) with visibility/lock/rename | Reorder, opacity |
 | 6 | Editing | Undo/redo, back-one-vertex, select + move + delete one feature, eraser = delete feature | Full vertex edit |
 | 7 | Projects | List/new/rename/delete, autosave, crash-safe | Cloud sync |
-| 8 | Field basics | Locate-me, north-up (rotation locked), scale bar, attribution, offline banner, share screenshot | Offline tile packs, GeoJSON export (v1.1) |
+| 8 | Field basics | Locate-me, map rotation + compass reset, scale bar, attribution, offline banner, share screenshot | Offline tile packs, GeoJSON export (v1.1) |
 | 9 | Accessibility | 48dp targets, dark + high-contrast (sun) theme, left-hand mode, TalkBack labels | |
 
 Offline: drawing works without network (tiles cached read-through within provider terms). Downloadable tile packs = later (likely paid Pro feature).
@@ -49,7 +49,7 @@ Offline: drawing works without network (tiles cached read-through within provide
 |------|----------------|
 | OSM/Satellite/Topo | **MapTiler** (one key, one attribution). Free tier for beta; paid ≈ $25–50/mo at launch (verify). |
 | OSM public tile server | Dev only — forbidden for app-scale use. |
-| NL aerial | **PDOK** — free, CC-BY, no key. |
+| NL infrared / LiDAR | **PDOK / AHN** — free, open licence, no key. |
 | Google Maps | **Excluded.** ToS forbid using Google tiles in non-Google SDKs. |
 | API keys | Restricted by package + SHA-1, or proxied. |
 | Monetization (idea) | Free beta → one-time/subscription Pro for offline packs + export. |
@@ -60,11 +60,11 @@ Prices/ToS to be re-verified before commit.
 |------|-----------|
 | Perf on mid-range tablet | Phase 0 gate; MapLibre fallback |
 | Tile cost/ToS | MapTiler; budget decision; cache within ToS |
-| "Treeless" imagery undefined | No official NL leaf-off layer found; PDOK year picker (+ optional infrared) |
+| "Treeless" imagery | Replaced by infrared + LiDAR canopy-free view (NL); exact layers confirmed Phase 0 |
 | Stylus/palm conflicts | Stylus-first rules, mode chip, real-device tests |
 | Data loss | Transactions, WAL, in-progress stroke journal, kill-tests |
 | Play Store gating | Privacy policy, data-safety form, early closed test |
-| Estimate | 14–18 wks, MVP cut above |
+| Estimate | 15–20 wks, MVP cut above |
 
 ## 8. Decisions (resolved)
 | # | Decision |
