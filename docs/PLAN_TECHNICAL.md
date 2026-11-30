@@ -1,88 +1,101 @@
-# MapScetch — Technical Plan (DRAFT v0.1)
+# MapScetch — Technical Plan (v0.2, after expert review)
 
 ## 1. Stack
-- Flutter (stable), Dart 3, Android minSdk 26, target latest.
-- Map: `flutter_map` (raster tiles, pluggable CRS EPSG:3857) + `latlong2`. Alternative considered: MapLibre Native (GPU, vector tiles, harder custom overlay) — revisit if perf fails.
-- State: Riverpod. Persistence: Drift (SQLite) or Isar; geometry stored as JSON/WKB per feature.
-- Geodesy: `geobase`/own Vincenty or Karney for length; spherical/ellipsoidal polygon area (equal-area projection or Chamberlain–Duquette).
-- Tests: flutter_test, golden tests, integration_test.
+- Flutter stable, Dart 3, Android minSdk 26, target = current Play requirement (≥35; re-check). Edge-to-edge + large-screen compliant.
+- Map: `flutter_map` + `latlong2`, behind `MapAdapter` interface (swap path: MapLibre).
+- State: Riverpod for app state. **High-frequency state (camera, in-progress stroke) via `ValueNotifier`/`Listenable` into painter `repaint:`**, not provider rebuilds.
+- DB: **Drift** (SQLite). Isar rejected (unmaintained).
+- Geodesy: pure-Dart package `geo/`, **Karney** (GeographicLib algorithms) for length + polygon area on WGS84. No Vincenty, no Chamberlain–Duquette.
+- Tile cache: `flutter_map_tile_caching` — verify license/ToS; cap disk (default 500MB) + memory.
+- Crash reporting: Sentry or Crashlytics (decide Phase 0).
 
-## 2. Architecture (layers)
+## 2. Architecture
 ```
-presentation/  map_screen, toolbar, layer_panel, size_picker, basemap_picker
-application/   controllers (tool, selection, history, layers, measure)
-domain/        Feature (sealed: Line, Polygon, Rect, Circle, Freehand, Measure), Layer, Style, Project
-data/          repositories, db, tile providers config
-render/        DrawingOverlay (CustomPainter), hit-testing, LOD/simplification, label placement
+presentation/  map_screen, tool_strip, mode_chip, layer_panel, size_sheet, basemap_sheet, projects
+application/   controllers: tool, input, history, layers, measure, camera
+domain/        Feature(sealed: Line, Polygon, Circle, Box, Freehand, Measure), Layer, Style, Project
+data/          drift db, repos, basemap registry
+render/        OverlayPainter, path cache, R-tree, LOD simplification, label placement
+geo/           pure Dart: projection, Karney, simplification, validation (own package + tests)
 ```
-Single source of truth: `Project{layers[], features[]}`. Commands pattern for undo/redo (add/modify/delete/restyle).
+Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Depth capped. Decision: undo stack persists in DB (cheap) — fall back to memory-only if time-boxed.
 
-## 3. Coordinate model
-- All geometry stored **WGS84 lat/lon** (Circle = center + radius in meters; Rect = two corners in geo, rendered as geographic rect).
-- Render: project lat/lon → screen via MapCamera each frame (flutter_map `latLngToScreenPoint`). Cache projected points keyed by (zoom-bucket, feature version).
-- Freehand: capture screen points → unproject → Douglas-Peucker in screen px at capture zoom → store.
+## 3. Geometry spec
+- Storage: WGS84 lat/lon. Latitude clamped ±85.0511°; longitudes unwrapped; antimeridian-crossing shapes split for rendering only.
+- **Circle** = center + radius (m); rendered as polygon sampled by Karney direct problem (N adaptive, ≥64). True ground circle.
+- **Box** = map-aligned (axis-aligned in Mercator): store 4 corners explicitly (no 2-corner assumption). Long edges densified when measured/rendered geodesically (edge model: **geodesic edges for measurement; stored vertices straight in Mercator** — declare in UI "map box").
+- Polygon validation: reject <3 vertices; flag self-intersection (measure area warn); winding normalized; area absolute value; polygons > hemisphere unsupported.
+- Freehand: DP simplification ~0.5px at ref zoom at capture (permanent), discard strokes <3px or <80ms.
 
-## 4. Size scaling
-- Style stores `widthAtRefZoom` (px at z=Zref, e.g. 15) in a **world-anchored** model: `renderWidthPx = widthAtRefZoom * 2^(zoom - Zref)`, clamped [minPx 1, maxPx 64] so it never vanishes/explodes (clamp flag visible in UI).
-- Size button: slider/stepper in "screen px at current zoom" → converted to ref-zoom value on set. Long-press → presets (XS…XL, plus last used).
-- Open question: add optional "screen-constant" mode toggle.
+## 4. Rendering (key change from v0.1)
+- Precompute each feature's points in **world-pixel space at reference zoom** (Mercator, z=Zref) once; cache `ui.Path` per feature keyed by feature version.
+- Per frame: single `canvas.translate/scale` from camera; stroke width = `w_ref / scale` × zoom model. **No per-vertex reproject per frame; no zoom-bucket cache.**
+- R-tree per layer on world-pixel bbox for viewport culling + hit-testing. LOD: simplified path per level (Visvalingam/DP) cached.
+- One `RepaintBoundary` per layer; rasterize static layers to `ui.Picture` during gestures. Live stroke on its own preview layer (separate from committed).
+- Input latency budget p95 <50ms ink; use coalesced pointer events; evaluate Android low-latency/predicted input in Phase 1.
 
-## 5. Tools & gestures
-- Modes: Pan (default), Draw(tool), Measure(line|area), Select/Edit.
-- Pointer routing: stylus = draw always; finger = draw only if tool active and single pointer; 2 fingers = pan/zoom always (cancel in-progress stroke). Palm rejection via `PointerDeviceKind`, contact size.
-- Line/polygon: tap to add vertices, double-tap/“done” chip to finish; drag handles to edit; snap to own vertices.
-- Circle: center drag → radius. Box: corner drag.
-- Quick color row: 8 presets + custom; persisted recents.
+## 5. Size scaling
+- `renderWidthPx = widthRef * 2^(zoom − Zref)`, clamp [1, 64] px. Clamp badge shown on size button when active. At clamps stroke looks screen-constant — documented.
+- Size button: live dot preview; sheet with slider + presets (XS–XL); long-press = shortcut to sheet. Cursor ring preview for stylus hover.
+- Later: screen-constant mode per layer.
 
-## 6. Measure
-- Line: geodesic length (Karney). Polygon: ellipsoidal area. Show per-segment + total.
-- Label LOD rules (zoom/scale adaptive):
-  - Segment label shown only if segment screen length ≥ label width + padding (≈ 48 px); otherwise merged into total label.
-  - Total label always shown, anchored at midpoint / polygon centroid (pole of inaccessibility), keep-in-viewport clamping.
-  - Unit auto-switch: <1000 m → m (round to 1 / 5 / 10 by scale), else km (2 dec.). Area: m² → ha → km². Unit setting metric/imperial.
-  - Precision tied to map resolution: `metersPerPx = 156543.03*cos(lat)/2^z`; round value to ≥ ~metersPerPx*? (e.g. never display finer than ~10 px of ground). At z≤8 a 3 m feature’s label is suppressed (feature <4px) but a 10 km line stays labeled.
-  - Label text size constant in screen px (not scaled with zoom), halo for contrast.
-  - Collision culling via greedy priority (total > segment).
-- Measure features are a layer-aware feature type, optionally persisted/hidden.
+## 6. Input & gestures
+- Modes: Pan, Draw(tool), Measure(line|area), Select. Mode chip always visible.
+- Stylus (`PointerDeviceKind.stylus/invertedStylus`) = draw/erase. Finger = pan by default; setting "Finger draws" (default off). 2-finger = pan/zoom always, cancels live stroke.
+- Palm rule: ignore touches while stylus hovering or ≤300ms after pen-up; honor Android `TOOL_TYPE_PALM`/`ACTION_CANCEL`. Do **not** rely on `PointerEvent.size`.
+- Gesture arena arbitration with flutter_map: custom `Listener` layer above map; disable map interactions when drawing; test on devices.
+- Polygon/line: tap vertices; "Done" + "Back vertex" chips; stylus double-tap = undo.
+- Stylus button → eraser (later).
 
-## 7. Layers
-- `Layer{id,name,visible,locked,order}`; one `activeLayerId`.
-- Panel: right drawer (hamburger top-right). Reorder, rename, add, delete, lock, opacity (v1.1).
-- Rendering: one CustomPainter per layer inside RepaintBoundary; visible layers only.
+## 7. Measure
+- Length (Karney inverse), area (Karney polygon). Per-segment + total.
+- MVP label rules (simple): total label always shown at midpoint/centroid (clamped in viewport); segment label shown only if segment screen length ≥ label width + 16px. Labels ≥14sp, pill bg + halo, constant screen size.
+- Units: auto m/km, m²/ha/km²; metric/imperial setting. Precision: value rounded to ≥ ~2px ground resolution: `res = 40075016.686 * cos(lat) / (tileSize * 2^z)` (tileSize from provider config, 256 or 512). Features < ~4px on screen: segment label suppressed; total label of a 10 km line always shown.
+- Tap label → detail card (segments, copy, unit toggle).
+- Later: greedy collision engine.
 
-## 8. Basemaps
-- Registry `BaseMap{id,name,urlTemplate,attribution,maxZoom,minNativeZoom,requiresKey,region}`.
-- OSM (provider with proper policy: self-hosted, MapTiler, Stadia…), Satellite (Esri World Imagery / MapTiler sat), Topo (OpenTopoMap / MapTiler Outdoor), Leaf-off aerial (TBD, e.g. PDOK luchtfoto winter WMTS — NL).
-- Tile cache (flutter_map_tile_caching) for offline/perf; attribution overlay mandatory; User-Agent set.
-- API keys via `--dart-define`/secure config, never committed.
+## 8. Layers
+`Layer{id, name, visible, locked, order}`; `activeLayerId`. Active chip in top bar; warning on hidden/locked active layer; hamburger (top-right) opens right drawer. Delete layer → confirm + undo toast.
 
-## 9. Performance budget
-- 60fps pan/zoom, 5k vertices total visible, <16ms paint.
-- Spatial index (R-tree) per layer; viewport culling; screen-space simplification at low zoom; path caching; raster cache for static layers when idle.
-- Profile on a mid-range Android tablet (e.g. Galaxy Tab A8-class).
+## 9. Basemaps
+- Registry `BaseMap{id,name,urlTemplate,attribution,tileSize,maxZoom,maxNativeZoom,requiresKey,regionBounds,type(xyz|wmts)}`.
+- MapTiler: OSM/streets, Satellite (Topo v1.1). PDOK WMTS aerial (NL, `service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0`) with year-layer picker; show capture-date metadata. Region-limited layers greyed outside bounds.
+- Keys restricted (package+SHA-1) or proxied; supplied via `--dart-define`; never committed. Attribution overlay always visible & tappable (+ in screenshots).
+- Tile error UX: offline banner, 429/403 handling, missing-key state; drawing continues.
+- Google Maps: excluded (ToS).
 
-## 10. Persistence
-- Autosave debounced (500 ms) + on lifecycle pause. Schema versioned with migrations.
-- Project = SQLite file; export GeoJSON v1.1.
+## 10. Persistence & data safety
+Drift tables: `project`, `layer(order_idx)`, `feature(id, layer_id, type, geom_blob, style_json, z, version, bbox_minx/miny/maxx/maxy, updated_at)`, `meta(schema_version)`, optional `history`.
+- WAL; each command = one transaction; autosave dirty features only (debounce 500ms + on pause). In-progress stroke journaled. Corruption fallback + backup copy. Persist camera, active layer, tool.
+- Migration tests with fixtures per schema version.
 
-## 11. Testing
-- Unit: geodesy vs reference values, label LOD rules, size scaling, undo/redo.
-- Golden: painter output per tool.
-- Integration: gesture flows (draw, switch layer, measure).
-- CI: GitHub Actions — analyze, test, build apk/aab.
+## 11. Performance gates (Phase 0 spike, then CI nightly)
+- Reference device: Galaxy Tab A8-class (low-end), plus mid-range + flagship baseline.
+- Fixtures: 1k/5k/20k vertices, zoom 5–20, 3 layers. `flutter drive --profile` timeline; p90 raster <16ms, <1% jank; p95 frame <12ms spike target.
+- Stylus latency p95 <50ms; PSS <300MB after 10-min pan; flat trend.
+- **Go/no-go**: fail → static-layer raster cache; still fail → MapLibre adapter.
 
-## 12. Repo layout
-```
-/lib /test /integration_test /android /docs
-```
+## 12. Testing
+- Unit: geodesy vs GeographicLib/GeodTest data (length ≤0.01%, area ≤0.5%); known areas (1° cell, polar cap, antimeridian polygon); label LOD as pure functions; size model; command merge.
+- Property/fuzz: no NaN, area ≥0, serialization round-trip, DP keeps endpoints.
+- Persistence: kill-process (`adb shell am kill`), rollback, migration.
+- Gesture: scripted PointerEvent streams (stylus, touch, palm, 2-finger cancel, handoff).
+- Tile: fake server with errors/delays/429.
+- Goldens: pinned fonts, single CI platform, loose tolerance.
+- CI (GitHub Actions): analyze, unit, golden, emulator integration, build aab; nightly perf; dependency/license check.
+- Edge checklist: ±180°, poles, tiny/huge shapes, self-intersect, over-zoom, orientation change/split-screen, process death, low disk, 50k features, locale decimals.
 
-## 13. Work breakdown
-- P0: scaffold, CI, map + basemap switcher, attribution.
-- P1: tool controller, painter, 5 tools, color/size UI, undo/redo.
-- P2: layers model + panel.
-- P3: measure + label LOD.
-- P4: persistence, polish, perf, a11y.
-- P5: Play Store internal track.
+## 13. Play Store checklist
+AAB, target API, 64-bit, privacy policy URL, data-safety form (location, network), content rating, closed test (≥12 testers/14 days for new personal accounts — start by Phase 5), pre-launch report, ANR/crash targets.
 
-## 14. Open questions
-See executive plan §7. Also: edit/select tool scope in MVP? Eraser? Text labels?
+## 14. Work breakdown
+- P0: scaffold, CI, MapAdapter, basemap switch, perf spike + go/no-go, provider/aerial confirmed.
+- P1: input controller, tools, palette, size, undo/redo, render pipeline.
+- P2: layers + panel, select/delete/eraser.
+- P3: `geo/` + measure + labels.
+- P4: Drift persistence, projects, crash recovery.
+- P5: themes, left-hand, a11y, offline states, scale bar, locate-me, screenshot share, tuning.
+- P6: beta.
+
+## 15. Open items
+See executive plan §8. Also: crash reporter choice, code license, trademark/Play-name check.
