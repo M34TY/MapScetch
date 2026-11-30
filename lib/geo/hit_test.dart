@@ -15,7 +15,7 @@ double _segDist(Offset p, Offset a, Offset b) {
 /// Closed shapes hit inside or near outline; open shapes near the line.
 bool hitFeature(Feature f, Offset p, double tolRef) {
   if (!f.refBounds.inflate(tolRef + f.style.widthRef).contains(p)) return false;
-  if (f.closed && f.refPath.contains(p)) return true;
+  if (f.closed && f.localPath.contains(p - f.refOrigin)) return true;
   final pts = f.refPts;
   final reach = tolRef + f.style.widthRef / 2;
   if (pts.length == 1) return (p - pts.first).distance <= reach;

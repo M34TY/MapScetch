@@ -8,6 +8,7 @@ import '../input/draw_session.dart';
 import '../input/map_input_layer.dart';
 import '../map/basemap.dart';
 import '../render/drawing_overlay.dart';
+import '../render/measure_labels.dart';
 import '../spike/input_test_screen.dart' show InputTestScreen;
 import '../state/state.dart';
 import 'map_screen.dart' show MapScreen;
@@ -80,7 +81,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
           mapController: _controller,
           options: MapOptions(
             initialCenter: _start,
-            initialZoom: 15,
+            initialZoom: 18,
             minZoom: 2,
             maxZoom: 22,
             interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
@@ -94,6 +95,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
               urlTemplate: _base.urlTemplate,
               userAgentPackageName: 'com.m34ty.mapscetch',
               maxNativeZoom: _base.maxNativeZoom,
+              maxZoom: 22,
               tileDimension: _base.tileSize.toInt(),
             ),
             DrawingOverlay(
@@ -115,6 +117,12 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             session: _session,
             onMessage: _toast,
           ),
+        ),
+        MeasureLabels(
+          controller: _controller,
+          features: project.renderFeatures.whereType<MeasureFeature>().toList(),
+          draft: _session.draft,
+          onTap: (f) => showMeasureDetail(context, f),
         ),
         SafeArea(
           child: Stack(children: [
@@ -188,12 +196,15 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
 const _toolIcons = <ToolKind, (IconData, String)>{
   ToolKind.pan: (Icons.pan_tool_alt, 'Pan'),
   ToolKind.select: (Icons.near_me_outlined, 'Select / move'),
-  ToolKind.erase: (Icons.cleaning_services, 'Erase'),
+  ToolKind.erase: (Icons.delete_sweep_outlined, 'Erase whole drawing'),
+  ToolKind.erasePart: (Icons.cleaning_services, 'Erase part (eraser)'),
   ToolKind.freehand: (Icons.gesture, 'Freehand'),
   ToolKind.line: (Icons.show_chart, 'Line'),
   ToolKind.polygon: (Icons.pentagon_outlined, 'Polygon'),
   ToolKind.circle: (Icons.circle_outlined, 'Circle'),
   ToolKind.box: (Icons.crop_square, 'Box'),
+  ToolKind.measureLine: (Icons.straighten, 'Measure distance'),
+  ToolKind.measureArea: (Icons.square_foot, 'Measure area'),
 };
 
 const _kBtn = 40.0;
@@ -437,12 +448,12 @@ class _DraftChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (tool != ToolKind.line && tool != ToolKind.polygon) return const SizedBox.shrink();
+    if (!isVertexTool(tool)) return const SizedBox.shrink();
     return ValueListenableBuilder<List<LatLng>>(
       valueListenable: session.pending,
       builder: (context, pts, child) {
         if (pts.isEmpty) return const SizedBox.shrink();
-        final need = tool == ToolKind.polygon ? 3 : 2;
+        final need = minVertices(tool);
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(6),

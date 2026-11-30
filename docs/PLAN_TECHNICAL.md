@@ -108,3 +108,11 @@ AAB, target API, 64-bit, privacy policy URL, data-safety form (location, network
 
 ## 15. Open items
 See executive plan §8. Also: crash reporter choice, code license, trademark/Play-name check.
+
+## 16. Changelog after on-device testing (Phase 1–3)
+- **Precision (important):** Skia uses float32. Paths in world px (~8M at z15) lose >1px precision and break when zoomed in (vanishing/missing line parts). Fix: each feature stores a *local* path relative to its own origin (`refOrigin`, double); per-frame translate is computed in doubles. Hit-test uses `localPath.contains(p - origin)`.
+- Cull rect uses `camera.size` (rotated bounding box), not widget size.
+- Stroke clamp [1, 1024] px.
+- **Street-level focus:** initial zoom 18, tile layer `maxZoom` 22 (overzoom). Label precision targets ~half a screen pixel of ground (e.g. 0.2 m steps at z18).
+- **Eraser:** two tools — erase whole drawing, and erase part (cuts polylines inside a disc; closed shapes become open pieces; live apply, one undo step per stroke).
+- **Measure (Phase 3):** `MeasureFeature` (line/area) lives in layers. Geodesic length = Vincenty (WGS84, haversine fallback) — replaces Karney from §1; area = planar-excess with local Gaussian radius (negligible error ≤100 km). Tested vs Vincenty paper value, GeographicLib 1°×1° cell. Labels: screen-space pills ≥14sp, total always, segments only if long enough, greedy collision, tap → detail card with copy. Imperial units: not yet.

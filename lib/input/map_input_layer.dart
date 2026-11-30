@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart' show Distance, LatLng;
 
 import '../domain/feature.dart';
 import '../geo/simplify.dart';
+import '../geo/erase.dart';
 import '../geo/hit_test.dart';
 import '../geo/mercator.dart';
 import '../state/state.dart';
@@ -90,9 +91,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       final d = widget.session.draft.value;
       final ts = ref.read(toolProvider);
       final s = _style(ts);
-      widget.session.setDraft(ts.tool == ToolKind.line
-          ? LineFeature(id: 'draft', layerId: 'default', style: s, points: next)
-          : PolygonFeature(id: 'draft', layerId: 'default', style: s, points: next));
+      widget.session.setDraft(buildVertexFeature(ts.tool,
+          id: 'draft', layerId: 'default', style: s, points: next));
       if (d == null) return;
     }
   }
@@ -116,7 +116,7 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
 
   /// Non-null when creating on the active layer is not allowed.
   String? _blocked(ToolKind t) {
-    if (t == ToolKind.pan || t == ToolKind.select || t == ToolKind.erase) return null;
+    if (t == ToolKind.pan || t == ToolKind.select || t == ToolKind.erase || t == ToolKind.erasePart) return null;
     final l = ref.read(projectProvider).activeLayer;
     if (!l.visible) return "Layer '${l.name}' is hidden";
     if (l.locked) return "Layer '${l.name}' is locked";
@@ -234,7 +234,12 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
   void _onHover(PointerHoverEvent e) {
     if (_isStylus(e.kind)) _lastStylus = DateTime.now();
     final ts = ref.read(toolProvider);
-    if (_allowed(e.kind, ts.input)) _rubber(e.localPosition, ts);
+    if (_allowed(e.kind, ts.input)) {
+      _rubber(e.localPosition, ts);
+      if (ts.tool == ToolKind.erasePart) {
+        widget.session.eraser.value = (e.localPosition, _eraserRadiusPx(ts));
+      }
+    }
   }
 
   void _onSignal(PointerSignalEvent e) {
@@ -324,6 +329,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         _anchor = pos;
       case ToolKind.line:
       case ToolKind.polygon:
+      case ToolKind.measureLine:
+      case ToolKind.measureArea:
         _rubber(pos, ts);
       case ToolKind.select:
         final f = _hit(pos);
@@ -332,9 +339,81 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         _dragStartLL = _ll(pos);
       case ToolKind.erase:
         _eraseAt(pos);
+      case ToolKind.erasePart:
+        ref.read(projectProvider.notifier).eraseBegin();
+        _lastErase = null;
+        _erasePartTo(pos, ts);
       case ToolKind.pan:
         break;
     }
+  }
+
+  // ---- partial eraser ----
+  Offset? _lastErase;
+
+  double _eraserRadiusPx(ToolState ts) => (ts.sizePx * 1.5).clamp(10.0, 56.0);
+
+  void _erasePartTo(Offset pos, ToolState ts) {
+    final r = _eraserRadiusPx(ts);
+    widget.session.eraser.value = (pos, r);
+    final from = _lastErase;
+    _lastErase = pos;
+    // Interpolate so fast strokes leave no gaps.
+    final pts = <Offset>[pos];
+    if (from != null) {
+      final dist = (pos - from).distance;
+      final n = (dist / (r * 0.5)).floor();
+      for (var i = 1; i <= n; i++) {
+        pts.add(Offset.lerp(from, pos, i / (n + 1))!);
+      }
+    }
+    final scale = pow(2, _cam.zoom - kRefZoom).toDouble();
+    final rRef = r / scale;
+    final minLen = 1.0 / scale; // drop slivers < 1 screen px
+    var feats = ref.read(projectProvider).features;
+    final ps = ref.read(projectProvider);
+    var changedAny = false;
+    for (final sp in pts) {
+      final ll = _ll(sp);
+      final c = mercatorProject(ll.latitude, ll.longitude, kRefZoom);
+      final next = <Feature>[];
+      var changed = false;
+      for (final f in feats) {
+        final l = ps.layerById(f.layerId);
+        if (l == null || !l.visible || l.locked || f is MeasureFeature ||
+            !f.refBounds.inflate(rRef).contains(c)) {
+          next.add(f);
+          continue;
+        }
+        var pp = f.refPts;
+        if (f.closed && pp.length > 2) pp = [...pp, pp.first];
+        final pieces = erasePolyline(pp, c, rRef);
+        if (pieces == null) {
+          next.add(f);
+          continue;
+        }
+        changed = true;
+        final base = newFeatureId();
+        var k = 0;
+        for (final piece in pieces) {
+          var len = 0.0;
+          for (var i = 1; i < piece.length; i++) {
+            len += (piece[i] - piece[i - 1]).distance;
+          }
+          if (len < minLen) continue;
+          final pts2 = [for (final o in piece) mercatorUnproject(o, kRefZoom)];
+          final id = '$base${k++}';
+          next.add(f is FreehandFeature
+              ? FreehandFeature(id: id, layerId: f.layerId, style: f.style, points: pts2)
+              : LineFeature(id: id, layerId: f.layerId, style: f.style, points: pts2));
+        }
+      }
+      if (changed) {
+        feats = next;
+        changedAny = true;
+      }
+    }
+    if (changedAny) ref.read(projectProvider.notifier).eraseApply(feats);
   }
 
   void _eraseAt(Offset pos) {
@@ -362,6 +441,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
             id: 'draft', layerId: 'default', style: _style(ts), corners: _boxCorners(a, pos)));
       case ToolKind.line:
       case ToolKind.polygon:
+      case ToolKind.measureLine:
+      case ToolKind.measureArea:
         _rubber(pos, ts);
       case ToolKind.select:
         final f = _dragF, start = _dragStartLL;
@@ -374,6 +455,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         widget.session.setDraft(f.translated(b - a));
       case ToolKind.erase:
         _eraseAt(pos);
+      case ToolKind.erasePart:
+        _erasePartTo(pos, ts);
       case ToolKind.pan:
         break;
     }
@@ -387,14 +470,12 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       ];
 
   void _rubber(Offset pos, ToolState ts) {
-    if (ts.tool != ToolKind.line && ts.tool != ToolKind.polygon) return;
+    if (!isVertexTool(ts.tool)) return;
     final pts = widget.session.pending.value;
     if (pts.isEmpty) return;
     final all = [...pts, _ll(pos)];
-    final s = _style(ts);
-    widget.session.setDraft(ts.tool == ToolKind.line
-        ? LineFeature(id: 'draft', layerId: 'default', style: s, points: all)
-        : PolygonFeature(id: 'draft', layerId: 'default', style: s, points: all));
+    widget.session.setDraft(buildVertexFeature(ts.tool,
+        id: 'draft', layerId: 'default', style: _style(ts), points: all));
   }
 
   void _endDraw(Offset pos) {
@@ -428,6 +509,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         widget.session.setDraft(null);
       case ToolKind.line:
       case ToolKind.polygon:
+      case ToolKind.measureLine:
+      case ToolKind.measureArea:
         _addVertex(pos, ts);
       case ToolKind.select:
         final f = _dragF, d = widget.session.draft.value;
@@ -437,6 +520,9 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         _dragF = null;
         widget.session.setDraft(null);
         widget.session.hidden.value = null;
+      case ToolKind.erasePart:
+        ref.read(projectProvider.notifier).eraseEnd();
+        _lastErase = null;
       case ToolKind.erase:
       case ToolKind.pan:
         break;
@@ -476,8 +562,12 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     _anchor = null;
     _scr.clear();
     _dragF = null;
+    if (ts.tool == ToolKind.erasePart) {
+      ref.read(projectProvider.notifier).eraseEnd();
+      _lastErase = null;
+    }
     widget.session.hidden.value = null;
-    if (ts.tool != ToolKind.line && ts.tool != ToolKind.polygon) {
+    if (!isVertexTool(ts.tool)) {
       widget.session.setDraft(null);
     }
   }
@@ -489,25 +579,60 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     final ts = ref.read(toolProvider);
     final pts = widget.session.pending.value;
     final style = _style(ts);
-    if (ts.tool == ToolKind.line && pts.length >= 2) {
-      _commit(LineFeature(id: newFeatureId(), layerId: _layerId, style: style, points: pts));
-    } else if (ts.tool == ToolKind.polygon && pts.length >= 3) {
-      _commit(PolygonFeature(id: newFeatureId(), layerId: _layerId, style: style, points: pts));
+    if (isVertexTool(ts.tool) && pts.length >= minVertices(ts.tool)) {
+      _commit(buildVertexFeature(ts.tool,
+          id: newFeatureId(), layerId: _layerId, style: style, points: pts));
     }
     widget.session.cancel();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: _onDown,
-      onPointerMove: _onMove,
-      onPointerUp: _onUp,
-      onPointerCancel: _onUp,
-      onPointerHover: _onHover,
-      onPointerSignal: _onSignal,
-      child: const SizedBox.expand(),
-    );
+    return Stack(children: [
+      Positioned.fill(
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _onDown,
+          onPointerMove: _onMove,
+          onPointerUp: _onUp,
+          onPointerCancel: _onUp,
+          onPointerHover: _onHover,
+          onPointerSignal: _onSignal,
+          child: const SizedBox.expand(),
+        ),
+      ),
+      Positioned.fill(
+        child: IgnorePointer(
+          child: ValueListenableBuilder<(Offset, double)?>(
+            valueListenable: widget.session.eraser,
+            builder: (context, v, child) =>
+                CustomPaint(painter: _RingPainter(v)),
+          ),
+        ),
+      ),
+    ]);
   }
+}
+
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.ring);
+  final (Offset, double)? ring;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = ring;
+    if (r == null) return;
+    canvas.drawCircle(
+        r.$1, r.$2, Paint()..color = const Color(0x22FFFFFF)..style = PaintingStyle.fill);
+    canvas.drawCircle(
+        r.$1,
+        r.$2,
+        Paint()
+          ..color = const Color(0xCC37474F)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.ring != ring;
 }

@@ -28,13 +28,13 @@ void main() {
     }
   });
 
-  test('feature refPath bounds non-empty and cached', () {
+  test('feature localPath bounds non-empty and cached', () {
     final f = LineFeature(
       id: 'a', layerId: 'l', style: const StyleSpec(color: 0xFF000000, widthRef: 2),
       points: const [LatLng(52.0, 4.0), LatLng(52.01, 4.01)],
     );
     expect(f.refBounds.width, greaterThan(0));
-    expect(identical(f.refPath, f.refPath), isTrue);
+    expect(identical(f.localPath, f.localPath), isTrue);
   });
 
   test('undo/redo add history', () {

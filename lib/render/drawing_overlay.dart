@@ -70,13 +70,10 @@ class FeaturePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final scale = pow(2, camera.zoom - kRefZoom).toDouble();
     final origin = camera.pixelOrigin;
-    final view = camera.nonRotatedSize;
+    final view = camera.size; // rotated bounding box (layer canvas size)
     final visible = Rect.fromLTWH(
         origin.dx / scale, origin.dy / scale, view.width / scale, view.height / scale);
 
-    canvas.save();
-    canvas.translate(-origin.dx, -origin.dy);
-    canvas.scale(scale);
     final stroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -91,20 +88,37 @@ class FeaturePainter extends CustomPainter {
       if (f.id == hiddenId) continue;
       if (!visible.overlaps(f.refBounds.inflate(64 / scale))) continue;
       final screenW = (f.style.widthRef * scale).clamp(1.0, 1024.0);
+      // Offset computed in doubles (large numbers cancel), drawn with small
+      // local coordinates -> no float32 precision loss when zoomed in.
+      final dx = f.refOrigin.dx * scale - origin.dx;
+      final dy = f.refOrigin.dy * scale - origin.dy;
+      canvas.save();
+      canvas.translate(dx, dy);
+      canvas.scale(scale);
       if (f.closed) {
         fill.color = Color(f.style.color).withValues(alpha: 0.18);
-        canvas.drawPath(f.refPath, fill);
+        canvas.drawPath(f.localPath, fill);
       }
       if (f.id == selectedId) {
         halo.strokeWidth = (screenW + 10) / scale;
-        canvas.drawPath(f.refPath, halo);
+        canvas.drawPath(f.localPath, halo);
       }
       stroke
         ..color = Color(f.style.color)
         ..strokeWidth = screenW / scale;
-      canvas.drawPath(f.refPath, stroke);
+      canvas.drawPath(f.localPath, stroke);
+      if (f is MeasureFeature) {
+        final dot = Paint()..color = Color(f.style.color);
+        final ring = Paint()..color = const Color(0xFFFFFFFF);
+        final o = f.refOrigin;
+        for (final p in f.refPts) {
+          final c = Offset(p.dx - o.dx, p.dy - o.dy);
+          canvas.drawCircle(c, 6 / scale, ring);
+          canvas.drawCircle(c, 4 / scale, dot);
+        }
+      }
+      canvas.restore();
     }
-    canvas.restore();
   }
 
   @override

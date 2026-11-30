@@ -175,6 +175,15 @@ class MoveFeatureCmd extends Command {
   ProjectState revert(ProjectState s) => _swap(s, before);
 }
 
+class SetFeaturesCmd extends Command {
+  SetFeaturesCmd(this.before, this.after);
+  final List<Feature> before, after;
+  @override
+  ProjectState apply(ProjectState s) => s.copyWith(features: after, selectedId: null);
+  @override
+  ProjectState revert(ProjectState s) => s.copyWith(features: before, selectedId: null);
+}
+
 class AddLayerCmd extends Command {
   AddLayerCmd(this.layer, this.prevActive);
   final Layer layer;
@@ -242,6 +251,19 @@ class ProjectNotifier extends Notifier<ProjectState> {
     final c = state.redo.last;
     state = c.apply(state).copyWith(
         redo: state.redo.sublist(0, state.redo.length - 1), undo: [...state.undo, c]);
+  }
+
+  // partial erase: live updates without history, one undo step per stroke
+  List<Feature>? _eraseSnap;
+  void eraseBegin() => _eraseSnap = state.features;
+  void eraseApply(List<Feature> next) => state = state.copyWith(features: next);
+  void eraseEnd() {
+    final before = _eraseSnap;
+    _eraseSnap = null;
+    if (before == null || identical(before, state.features)) return;
+    final undo = [...state.undo, SetFeaturesCmd(before, state.features)];
+    if (undo.length > _kMaxHistory) undo.removeAt(0);
+    state = state.copyWith(undo: undo, redo: const []);
   }
 
   // features
