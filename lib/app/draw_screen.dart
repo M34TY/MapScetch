@@ -26,11 +26,24 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   final _session = DrawSession();
   BaseMap _base = baseMaps.first;
   double _rotation = 0;
+  bool _panelOpen = false;
 
   @override
   void dispose() {
     _session.dispose();
     super.dispose();
+  }
+
+  void _toast(String msg, {SnackBarAction? action}) {
+    final m = ScaffoldMessenger.of(context);
+    m.hideCurrentSnackBar();
+    m.showSnackBar(SnackBar(
+      content: Text(msg),
+      action: action,
+      duration: const Duration(seconds: 2),
+      behavior: SnackBarBehavior.floating,
+      width: 340,
+    ));
   }
 
   Future<void> _pickBase() async {
@@ -56,7 +69,10 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   Widget build(BuildContext context) {
     final project = ref.watch(projectProvider);
     final ts = ref.watch(toolProvider);
-    ref.listen(toolProvider.select((s) => s.tool), (_, __) => _session.cancel());
+    ref.listen(toolProvider.select((s) => s.tool), (_, t) {
+      _session.cancel();
+      if (t != ToolKind.select) ref.read(projectProvider.notifier).select(null);
+    });
 
     return Scaffold(
       body: Stack(children: [
@@ -80,7 +96,11 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
               maxNativeZoom: _base.maxNativeZoom,
               tileDimension: _base.tileSize.toInt(),
             ),
-            DrawingOverlay(features: project.features),
+            DrawingOverlay(
+              features: project.renderFeatures,
+              hidden: _session.hidden,
+              selectedId: project.selectedId,
+            ),
             DraftOverlay(draft: _session.draft),
             RichAttributionWidget(
               alignment: AttributionAlignment.bottomRight,
@@ -89,7 +109,13 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             const Scalebar(alignment: Alignment.bottomCenter),
           ],
         ),
-        Positioned.fill(child: MapInputLayer(controller: _controller, session: _session)),
+        Positioned.fill(
+          child: MapInputLayer(
+            controller: _controller,
+            session: _session,
+            onMessage: _toast,
+          ),
+        ),
         SafeArea(
           child: Stack(children: [
             Positioned(top: 6, left: 6, right: 6, child: Row(children: [
@@ -102,8 +128,24 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
                 onBase: _pickBase,
                 onNorth: () => _controller.rotate(0),
                 onDev: () => _devMenu(context),
+                layer: project.activeLayer,
+                onPanel: () => setState(() => _panelOpen = !_panelOpen),
               ),
             ])),
+            if (_panelOpen)
+              Positioned(
+                top: 54,
+                right: 6,
+                bottom: 70,
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: _LayerPanel(
+                    project: project,
+                    onClose: () => setState(() => _panelOpen = false),
+                    toast: _toast,
+                  ),
+                ),
+              ),
             Positioned(
               bottom: 8,
               left: 0,
@@ -145,6 +187,8 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
 
 const _toolIcons = <ToolKind, (IconData, String)>{
   ToolKind.pan: (Icons.pan_tool_alt, 'Pan'),
+  ToolKind.select: (Icons.near_me_outlined, 'Select / move'),
+  ToolKind.erase: (Icons.cleaning_services, 'Erase'),
   ToolKind.freehand: (Icons.gesture, 'Freehand'),
   ToolKind.line: (Icons.show_chart, 'Line'),
   ToolKind.polygon: (Icons.pentagon_outlined, 'Polygon'),
@@ -215,6 +259,17 @@ class _Toolbar extends ConsumerWidget {
             icon: const Icon(Icons.redo, size: 22),
             tooltip: 'Redo',
           ),
+          if (project.selected != null) ...[
+            vDiv,
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+              padding: EdgeInsets.zero,
+              onPressed: () => pn.remove(project.selected!.id),
+              icon: const Icon(Icons.delete_outline, size: 22, color: Colors.red),
+              tooltip: 'Delete selected',
+            ),
+          ],
         ]),
       ),
     );
@@ -325,11 +380,13 @@ class _TopRight extends ConsumerWidget {
   const _TopRight({
     required this.ts, required this.base, required this.rotation,
     required this.onBase, required this.onNorth, required this.onDev,
+    required this.layer, required this.onPanel,
   });
   final ToolState ts;
   final BaseMap base;
   final double rotation;
-  final VoidCallback onBase, onNorth, onDev;
+  final VoidCallback onBase, onNorth, onDev, onPanel;
+  final Layer layer;
 
   static const _inputInfo = {
     DrawInput.stylusOnly: ('Stylus only', Icons.edit),
@@ -357,6 +414,18 @@ class _TopRight extends ConsumerWidget {
       btn(Icons.layers, 'Basemap: ${base.name}', onBase),
       const SizedBox(width: 4),
       btn(Icons.bug_report_outlined, 'Dev tools', onDev),
+      const SizedBox(width: 4),
+      ActionChip(
+        visualDensity: VisualDensity.compact,
+        avatar: Icon(
+          layer.locked ? Icons.lock : (layer.visible ? Icons.layers_outlined : Icons.visibility_off),
+          size: 16,
+        ),
+        label: Text(layer.name),
+        onPressed: onPanel,
+      ),
+      const SizedBox(width: 4),
+      btn(Icons.menu, 'Layers', onPanel),
     ]);
   }
 }
@@ -395,6 +464,129 @@ class _DraftChips extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+
+class _LayerPanel extends ConsumerWidget {
+  const _LayerPanel({required this.project, required this.onClose, required this.toast});
+  final ProjectState project;
+  final VoidCallback onClose;
+  final void Function(String, {SnackBarAction? action}) toast;
+
+  Future<void> _rename(BuildContext context, WidgetRef ref, Layer l) async {
+    final c = TextEditingController(text: l.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Rename layer'),
+        content: TextField(controller: c, autofocus: true, onSubmitted: (v) => Navigator.pop(d, v)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(d, c.text), child: const Text('OK')),
+        ],
+      ),
+    );
+    if (name != null) ref.read(projectProvider.notifier).rename(l.id, name);
+  }
+
+  Future<void> _delete(BuildContext context, WidgetRef ref, Layer l) async {
+    final n = ref.read(projectProvider.notifier);
+    if (project.layers.length <= 1) {
+      toast('Cannot delete the last layer');
+      return;
+    }
+    final count = project.countIn(l.id);
+    if (count > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: Text("Delete '${l.name}'?"),
+          content: Text('$count drawing(s) on this layer will be removed. You can undo.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Delete')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    n.removeLayer(l.id);
+    toast("Deleted '${l.name}'", action: SnackBarAction(label: 'Undo', onPressed: n.undo));
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final n = ref.read(projectProvider.notifier);
+    final layers = project.layers.reversed.toList(); // top layer first
+    return Card(
+      margin: EdgeInsets.zero,
+      child: SizedBox(
+        width: 280,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 0),
+            child: Row(children: [
+              const Text('Layers', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Spacer(),
+              IconButton(onPressed: n.addLayer, icon: const Icon(Icons.add), tooltip: 'Add layer'),
+              IconButton(onPressed: onClose, icon: const Icon(Icons.close), tooltip: 'Close'),
+            ]),
+          ),
+          const Divider(height: 1),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final l in layers)
+                  Container(
+                    color: l.id == project.activeLayerId
+                        ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.6)
+                        : null,
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.only(left: 4, right: 0),
+                      onTap: () => n.setActive(l.id),
+                      leading: IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(l.visible ? Icons.visibility : Icons.visibility_off),
+                        tooltip: l.visible ? 'Hide' : 'Show',
+                        onPressed: () => n.toggleVisible(l.id),
+                      ),
+                      title: Text(l.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontWeight:
+                                  l.id == project.activeLayerId ? FontWeight.bold : FontWeight.normal)),
+                      subtitle: Text('${project.countIn(l.id)} items'
+                          '${l.id == project.activeLayerId ? ' · active' : ''}'),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(l.locked ? Icons.lock : Icons.lock_open),
+                          tooltip: l.locked ? 'Unlock' : 'Lock',
+                          onPressed: () => n.toggleLocked(l.id),
+                        ),
+                        PopupMenuButton<String>(
+                          onSelected: (v) {
+                            if (v == 'rename') _rename(context, ref, l);
+                            if (v == 'delete') _delete(context, ref, l);
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'rename', child: Text('Rename')),
+                            PopupMenuItem(value: 'delete', child: Text('Delete')),
+                          ],
+                        ),
+                      ]),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ]),
+      ),
     );
   }
 }

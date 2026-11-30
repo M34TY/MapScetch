@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 
+import '../domain/feature.dart' show kRefZoom;
 import 'spike_data.dart';
 
 /// Phase 0 overlay: all geometry pre-projected at [kRefZoom]; per frame we

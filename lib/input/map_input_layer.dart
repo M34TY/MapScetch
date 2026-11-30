@@ -8,7 +8,8 @@ import 'package:latlong2/latlong.dart' show Distance, LatLng;
 
 import '../domain/feature.dart';
 import '../geo/simplify.dart';
-import '../spike/spike_data.dart' show kRefZoom;
+import '../geo/hit_test.dart';
+import '../geo/mercator.dart';
 import '../state/state.dart';
 import 'draw_session.dart';
 
@@ -25,9 +26,15 @@ class _Ptr {
 /// (pan / pinch-zoom / rotate). flutter_map's own gestures are disabled.
 /// Rules: see docs/PLAN_TECHNICAL.md §6.
 class MapInputLayer extends ConsumerStatefulWidget {
-  const MapInputLayer({super.key, required this.controller, required this.session});
+  const MapInputLayer({
+    super.key,
+    required this.controller,
+    required this.session,
+    required this.onMessage,
+  });
   final MapController controller;
   final DrawSession session;
+  final void Function(String) onMessage;
 
   @override
   ConsumerState<MapInputLayer> createState() => _MapInputLayerState();
@@ -44,6 +51,10 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
   final _scr = <Offset>[];
   Offset? _anchor;
   Offset? _downPos;
+
+  // select/move
+  Feature? _dragF;
+  LatLng? _dragStartLL;
 
   // line/polygon double-tap finish
   DateTime _lastVertexAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -84,6 +95,32 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
           : PolygonFeature(id: 'draft', layerId: 'default', style: s, points: next));
       if (d == null) return;
     }
+  }
+
+  String get _layerId => ref.read(projectProvider).activeLayerId;
+
+  /// Topmost feature under [screen] on visible, unlocked layers.
+  Feature? _hit(Offset screen) {
+    final ps = ref.read(projectProvider);
+    final ll = _ll(screen);
+    final p = mercatorProject(ll.latitude, ll.longitude, kRefZoom);
+    final scale = pow(2, _cam.zoom - kRefZoom).toDouble();
+    final tol = 14 / scale;
+    for (final f in ps.features.reversed) {
+      final l = ps.layerById(f.layerId);
+      if (l == null || !l.visible || l.locked) continue;
+      if (hitFeature(f, p, tol)) return f;
+    }
+    return null;
+  }
+
+  /// Non-null when creating on the active layer is not allowed.
+  String? _blocked(ToolKind t) {
+    if (t == ToolKind.pan || t == ToolKind.select || t == ToolKind.erase) return null;
+    final l = ref.read(projectProvider).activeLayer;
+    if (!l.visible) return "Layer '${l.name}' is hidden";
+    if (l.locked) return "Layer '${l.name}' is locked";
+    return null;
   }
 
   MapCamera get _cam => widget.controller.camera;
@@ -129,6 +166,15 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
 
     final navTouches = _ptrs.values.where((p) => p.role == _Role.nav).length;
     final canDraw = ts.tool != ToolKind.pan && _allowed(e.kind, ts.input);
+
+    if (canDraw) {
+      final msg = _blocked(ts.tool);
+      if (msg != null) {
+        widget.onMessage(msg);
+        _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.ignored);
+        return;
+      }
+    }
 
     if (canDraw && _drawPointer == null && navTouches == 0) {
       _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.draw);
@@ -279,9 +325,21 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       case ToolKind.line:
       case ToolKind.polygon:
         _rubber(pos, ts);
+      case ToolKind.select:
+        final f = _hit(pos);
+        ref.read(projectProvider.notifier).select(f?.id);
+        _dragF = f;
+        _dragStartLL = _ll(pos);
+      case ToolKind.erase:
+        _eraseAt(pos);
       case ToolKind.pan:
         break;
     }
+  }
+
+  void _eraseAt(Offset pos) {
+    final f = _hit(pos);
+    if (f != null) ref.read(projectProvider.notifier).remove(f.id);
   }
 
   void _updateDraw(Offset pos) {
@@ -305,6 +363,17 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       case ToolKind.line:
       case ToolKind.polygon:
         _rubber(pos, ts);
+      case ToolKind.select:
+        final f = _dragF, start = _dragStartLL;
+        if (f == null || start == null) return;
+        if (_downPos == null || (pos - _downPos!).distance < 6) return;
+        final a = mercatorProject(start.latitude, start.longitude, kRefZoom);
+        final ll = _ll(pos);
+        final b = mercatorProject(ll.latitude, ll.longitude, kRefZoom);
+        widget.session.hidden.value = f.id;
+        widget.session.setDraft(f.translated(b - a));
+      case ToolKind.erase:
+        _eraseAt(pos);
       case ToolKind.pan:
         break;
     }
@@ -338,14 +407,14 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
           final keep = douglasPeuckerIndices(_scr, 0.8);
           final pts = [for (final i in keep) _ll(_scr[i])];
           _commit(FreehandFeature(
-              id: newFeatureId(), layerId: 'default', style: style, points: pts));
+              id: newFeatureId(), layerId: _layerId, style: style, points: pts));
         }
         widget.session.setDraft(null);
       case ToolKind.circle:
         final d = widget.session.draft.value;
         if (d is CircleFeature && moved >= 4) {
           _commit(CircleFeature(
-              id: newFeatureId(), layerId: 'default', style: style,
+              id: newFeatureId(), layerId: _layerId, style: style,
               center: d.center, radiusM: d.radiusM));
         }
         widget.session.setDraft(null);
@@ -353,13 +422,22 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         final a = _anchor;
         if (a != null && moved >= 4) {
           _commit(BoxFeature(
-              id: newFeatureId(), layerId: 'default', style: style,
+              id: newFeatureId(), layerId: _layerId, style: style,
               corners: _boxCorners(a, pos)));
         }
         widget.session.setDraft(null);
       case ToolKind.line:
       case ToolKind.polygon:
         _addVertex(pos, ts);
+      case ToolKind.select:
+        final f = _dragF, d = widget.session.draft.value;
+        if (f != null && d != null && moved >= 6) {
+          ref.read(projectProvider.notifier).move(f, d);
+        }
+        _dragF = null;
+        widget.session.setDraft(null);
+        widget.session.hidden.value = null;
+      case ToolKind.erase:
       case ToolKind.pan:
         break;
     }
@@ -397,6 +475,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     final ts = ref.read(toolProvider);
     _anchor = null;
     _scr.clear();
+    _dragF = null;
+    widget.session.hidden.value = null;
     if (ts.tool != ToolKind.line && ts.tool != ToolKind.polygon) {
       widget.session.setDraft(null);
     }
@@ -410,9 +490,9 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     final pts = widget.session.pending.value;
     final style = _style(ts);
     if (ts.tool == ToolKind.line && pts.length >= 2) {
-      _commit(LineFeature(id: newFeatureId(), layerId: 'default', style: style, points: pts));
+      _commit(LineFeature(id: newFeatureId(), layerId: _layerId, style: style, points: pts));
     } else if (ts.tool == ToolKind.polygon && pts.length >= 3) {
-      _commit(PolygonFeature(id: newFeatureId(), layerId: 'default', style: style, points: pts));
+      _commit(PolygonFeature(id: newFeatureId(), layerId: _layerId, style: style, points: pts));
     }
     widget.session.cancel();
   }

@@ -1,21 +1,16 @@
 import 'dart:math';
 import 'dart:ui';
 
+import '../domain/feature.dart' show kRefZoom;
+import '../geo/mercator.dart';
+
 import 'package:latlong2/latlong.dart' show LatLng;
 
-/// Reference zoom at which geometry is projected once.
-const double kRefZoom = 15;
 
-const _tileSize = 256.0;
+// kRefZoom lives in domain/feature.dart
 
-/// Spherical Mercator world pixels at [zoom].
-Offset projectMercator(double lat, double lon, double zoom) {
-  final scale = _tileSize * pow(2, zoom);
-  final x = (lon + 180) / 360 * scale;
-  final s = sin(lat * pi / 180).clamp(-0.9999, 0.9999);
-  final y = (0.5 - log((1 + s) / (1 - s)) / (4 * pi)) * scale;
-  return Offset(x, y);
-}
+Offset projectMercator(double lat, double lon, double zoom) =>
+    mercatorProject(lat, lon, zoom);
 
 class SpikeFeature {
   SpikeFeature(this.path, this.bounds, this.color);
