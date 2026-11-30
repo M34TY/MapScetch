@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../map/basemap.dart';
 import '../spike/frame_stats.dart';
+import '../spike/input_test_screen.dart';
 import '../spike/spike_data.dart';
 import '../spike/spike_overlay.dart';
 
@@ -150,6 +151,13 @@ class _MapScreenState extends State<MapScreen> {
                     onSelected: (v) => setState(() => _showSpike = v),
                   ),
                   ActionChip(label: const Text('reset'), onPressed: _stats.reset),
+                  ActionChip(
+                    avatar: const Icon(Icons.edit, size: 16),
+                    label: const Text('S Pen test'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => const InputTestScreen()),
+                    ),
+                  ),
                   ActionChip(
                     avatar: const Icon(Icons.layers, size: 16),
                     label: Text(_base.name),
