@@ -92,16 +92,18 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         Positioned.fill(child: MapInputLayer(controller: _controller, session: _session)),
         SafeArea(
           child: Stack(children: [
-            Positioned(left: 8, top: 64, bottom: 64, child: Align(alignment: Alignment.topLeft, child: _ToolStrip(ts: ts))),
-            Positioned(top: 8, left: 8, right: 8, child: _TopBar(
-              ts: ts,
-              base: _base,
-              rotation: _rotation,
-              onBase: _pickBase,
-              onNorth: () => _controller.rotate(0),
-              onDev: () => _devMenu(context),
-            )),
-            Positioned(left: 8, bottom: 8, child: _UndoRedo(project: project)),
+            Positioned(top: 6, left: 6, right: 6, child: Row(children: [
+              Flexible(child: Align(alignment: Alignment.centerLeft, child: _Toolbar(ts: ts, project: project))),
+              const SizedBox(width: 8),
+              _TopRight(
+                ts: ts,
+                base: _base,
+                rotation: _rotation,
+                onBase: _pickBase,
+                onNorth: () => _controller.rotate(0),
+                onDev: () => _devMenu(context),
+              ),
+            ])),
             Positioned(
               bottom: 8,
               left: 0,
@@ -150,18 +152,25 @@ const _toolIcons = <ToolKind, (IconData, String)>{
   ToolKind.box: (Icons.crop_square, 'Box'),
 };
 
-class _ToolStrip extends ConsumerWidget {
-  const _ToolStrip({required this.ts});
+const _kBtn = 40.0;
+const _kSwatch = 24.0;
+
+class _Toolbar extends ConsumerWidget {
+  const _Toolbar({required this.ts, required this.project});
   final ToolState ts;
+  final ProjectState project;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final n = ref.read(toolProvider.notifier);
+    final pn = ref.read(projectProvider.notifier);
+    const vDiv = SizedBox(height: 28, child: VerticalDivider(width: 12, thickness: 1));
     return Card(
-      child: SizedBox(
-        width: 76,
-        child: SingleChildScrollView(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+      margin: EdgeInsets.zero,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
           for (final e in _toolIcons.entries)
             _ToolButton(
               icon: e.value.$1,
@@ -169,39 +178,44 @@ class _ToolStrip extends ConsumerWidget {
               selected: ts.tool == e.key,
               onTap: () => n.setTool(e.key),
             ),
-          const Divider(height: 8),
-          // colors (2 columns)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              alignment: WrapAlignment.center,
-              children: [
-                for (final c in kPalette)
-                  GestureDetector(
-                    onTap: () => n.setColor(c),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: Color(c),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: ts.color == c ? Colors.teal : Colors.black26,
-                          width: ts.color == c ? 3 : 1,
-                        ),
-                      ),
-                    ),
+          vDiv,
+          for (final c in kPalette)
+            GestureDetector(
+              onTap: () => n.setColor(c),
+              child: Container(
+                width: _kSwatch,
+                height: _kSwatch,
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                decoration: BoxDecoration(
+                  color: Color(c),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: ts.color == c ? Colors.teal : Colors.black26,
+                    width: ts.color == c ? 3 : 1,
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
-          const Divider(height: 8),
+          vDiv,
           _SizeButton(ts: ts),
-          const SizedBox(height: 4),
+          vDiv,
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+            padding: EdgeInsets.zero,
+            onPressed: project.canUndo ? pn.undo : null,
+            icon: const Icon(Icons.undo, size: 22),
+            tooltip: 'Undo',
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+            padding: EdgeInsets.zero,
+            onPressed: project.canRedo ? pn.redo : null,
+            icon: const Icon(Icons.redo, size: 22),
+            tooltip: 'Redo',
+          ),
         ]),
-      ),
       ),
     );
   }
@@ -219,16 +233,16 @@ class _ToolButton extends StatelessWidget {
         message: label,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           child: Container(
-            width: 60,
-            height: 52,
-            margin: const EdgeInsets.all(2),
+            width: _kBtn,
+            height: _kBtn,
+            margin: const EdgeInsets.symmetric(horizontal: 1),
             decoration: BoxDecoration(
               color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(8),
             ),
-            child: Icon(icon, size: 28),
+            child: Icon(icon, size: 22),
           ),
         ),
       );
@@ -251,7 +265,7 @@ class _SizeButton extends ConsumerWidget {
         final pos = box.localToGlobal(Offset.zero);
         final v = await showMenu<double>(
           context: context,
-          position: RelativeRect.fromLTRB(pos.dx + 60, pos.dy - 140, pos.dx + 200, pos.dy + 40),
+          position: RelativeRect.fromLTRB(pos.dx, pos.dy + 44, pos.dx + 140, pos.dy + 200),
           items: [
             for (final p in kSizePresets)
               PopupMenuItem(value: p.$2, child: Text('${p.$1}  (${p.$2.toInt()} px)')),
@@ -260,20 +274,18 @@ class _SizeButton extends ConsumerWidget {
         if (v != null) n.setSize(v);
       },
       child: Container(
-        width: 56,
-        height: 56,
+        width: _kBtn + 8,
+        height: _kBtn,
         alignment: Alignment.center,
-        child: Stack(alignment: Alignment.center, children: [
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
           Container(
-            width: ts.sizePx.clamp(4, 40),
-            height: ts.sizePx.clamp(4, 40),
-            decoration: BoxDecoration(color: Color(ts.color), shape: BoxShape.circle,
-                border: Border.all(color: Colors.black26)),
+            width: ts.sizePx.clamp(3, 26),
+            height: ts.sizePx.clamp(3, 26),
+            decoration: BoxDecoration(
+                color: Color(ts.color), shape: BoxShape.circle, border: Border.all(color: Colors.black26)),
           ),
-          Positioned(
-            right: 2, bottom: 0,
-            child: Text('${ts.sizePx.toInt()}', style: const TextStyle(fontSize: 11)),
-          ),
+          const SizedBox(width: 3),
+          Text('${ts.sizePx.toInt()}', style: const TextStyle(fontSize: 11)),
         ]),
       ),
     );
@@ -309,8 +321,8 @@ class _SizeSheet extends ConsumerWidget {
   }
 }
 
-class _TopBar extends ConsumerWidget {
-  const _TopBar({
+class _TopRight extends ConsumerWidget {
+  const _TopRight({
     required this.ts, required this.base, required this.rotation,
     required this.onBase, required this.onNorth, required this.onDev,
   });
@@ -319,7 +331,7 @@ class _TopBar extends ConsumerWidget {
   final double rotation;
   final VoidCallback onBase, onNorth, onDev;
 
-  static const _inputLabel = {
+  static const _inputInfo = {
     DrawInput.stylusOnly: ('Stylus only', Icons.edit),
     DrawInput.stylusAndFinger: ('Stylus + finger', Icons.touch_app),
     DrawInput.fingerOnly: ('Finger only', Icons.fingerprint),
@@ -329,52 +341,23 @@ class _TopBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final n = ref.read(toolProvider.notifier);
     final next = DrawInput.values[(ts.input.index + 1) % DrawInput.values.length];
-    final (label, icon) = _inputLabel[ts.input]!;
-    final toolLabel = _toolIcons[ts.tool]!.$2;
-    return Row(children: [
-      Chip(
-        avatar: Icon(_toolIcons[ts.tool]!.$1, size: 18),
-        label: Text(ts.tool == ToolKind.pan ? 'Pan' : 'Draw: $toolLabel'),
-      ),
-      const SizedBox(width: 8),
-      ActionChip(
-        avatar: Icon(icon, size: 18),
-        label: Text(label),
-        onPressed: () => n.setInput(next),
-      ),
-      const Spacer(),
-      if (rotation != 0)
-        IconButton.filledTonal(onPressed: onNorth, icon: const Icon(Icons.explore), tooltip: 'North'),
+    final (label, icon) = _inputInfo[ts.input]!;
+    Widget btn(IconData i, String tip, VoidCallback f) => IconButton.filledTonal(
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+          padding: EdgeInsets.zero,
+          onPressed: f,
+          icon: Icon(i, size: 22),
+          tooltip: tip,
+        );
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (rotation != 0) ...[btn(Icons.explore, 'North', onNorth), const SizedBox(width: 4)],
+      btn(icon, '$label (tap to change)', () => n.setInput(next)),
       const SizedBox(width: 4),
-      ActionChip(avatar: const Icon(Icons.layers, size: 18), label: Text(base.name), onPressed: onBase),
-      IconButton(onPressed: onDev, icon: const Icon(Icons.bug_report_outlined), tooltip: 'Dev tools'),
+      btn(Icons.layers, 'Basemap: ${base.name}', onBase),
+      const SizedBox(width: 4),
+      btn(Icons.bug_report_outlined, 'Dev tools', onDev),
     ]);
-  }
-}
-
-class _UndoRedo extends ConsumerWidget {
-  const _UndoRedo({required this.project});
-  final ProjectState project;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final n = ref.read(projectProvider.notifier);
-    return Card(
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        IconButton(
-          iconSize: 30,
-          onPressed: project.canUndo ? n.undo : null,
-          icon: const Icon(Icons.undo),
-          tooltip: 'Undo',
-        ),
-        IconButton(
-          iconSize: 30,
-          onPressed: project.canRedo ? n.redo : null,
-          icon: const Icon(Icons.redo),
-          tooltip: 'Redo',
-        ),
-      ]),
-    );
   }
 }
 
