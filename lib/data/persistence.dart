@@ -50,7 +50,7 @@ class PersistenceController with WidgetsBindingObserver {
   String lastError = '';
 
   static const _lastProjectKey = 'last_project';
-  static const _toolKey = 'tool_prefs';
+  static const _toolKey = 'tool_prefs_v2'; // v2: stylus-only became the default (old saved default ignored)
   static const _baseKey = 'basemap';
 
   // ---- bootstrap / switching ----

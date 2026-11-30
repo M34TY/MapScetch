@@ -44,7 +44,7 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 
 ## 6. Input & gestures
 - Modes: Pan, Draw(tool), Measure(line|area), Select. Mode chip always visible.
-- **Draw-input setting** `DrawInput { stylusOnly, stylusAndFinger, fingerOnly }`, persisted, quick toggle in toolbar. Default: `stylusOnly` if a stylus has been seen (or `InputDevice` reports SOURCE_STYLUS), else `stylusAndFinger`.
+- **Draw-input setting** `DrawInput { stylusOnly, stylusAndFinger, fingerOnly }`, persisted, quick toggle in toolbar. Default: `stylusOnly` (always; switch via the top-right input button).
 - Classification by `PointerEvent.kind`: `stylus` (S Pen tip), `invertedStylus` (S Pen eraser end/button-eraser), `touch`, `mouse`. Fallback native channel reading `MotionEvent.getToolType()` (TOOL_TYPE_STYLUS/ERASER/FINGER/PALM) if Flutter kind is unreliable on Samsung — verify on a real Galaxy Tab S + S Pen in Phase 0.
 - `stylusOnly`: touch never draws/edits; touch = pan, pinch-zoom, rotate only. Tool taps on UI still work with finger. Hover shows brush ring (S Pen hover supported via `PointerHoverEvent`).
 - S Pen side button (`kPrimaryStylusButton`): configurable — default = temporary eraser/select; secondary action = undo. Pressure (`pressure`) optional: width modulation for freehand (setting, default off).

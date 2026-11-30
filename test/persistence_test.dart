@@ -31,6 +31,10 @@ ProviderContainer mk(SqliteRepository repo) {
 }
 
 void main() {
+  test('stylus-only is the default draw input', () {
+    expect(const ToolState().input, DrawInput.stylusOnly);
+  });
+
   test('schema version + project create/list/rename/delete', () {
     final db = sqlite3.openInMemory();
     final repo = SqliteRepository(db);

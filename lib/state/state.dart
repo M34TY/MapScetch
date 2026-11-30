@@ -19,7 +19,7 @@ class ToolState {
     this.tool = ToolKind.pan,
     this.color = 0xFFE53935,
     this.sizePx = 4,
-    this.input = DrawInput.stylusAndFinger,
+    this.input = DrawInput.stylusOnly,
   });
   final ToolKind tool;
   final int color;
