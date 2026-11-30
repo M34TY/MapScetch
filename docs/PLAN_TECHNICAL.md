@@ -116,3 +116,11 @@ See executive plan §8. Also: crash reporter choice, code license, trademark/Pla
 - **Street-level focus:** initial zoom 18, tile layer `maxZoom` 22 (overzoom). Label precision targets ~half a screen pixel of ground (e.g. 0.2 m steps at z18).
 - **Eraser:** two tools — erase whole drawing, and erase part (cuts polylines inside a disc; closed shapes become open pieces; live apply, one undo step per stroke).
 - **Measure (Phase 3):** `MeasureFeature` (line/area) lives in layers. Geodesic length = Vincenty (WGS84, haversine fallback) — replaces Karney from §1; area = planar-excess with local Gaussian radius (negligible error ≤100 km). Tested vs Vincenty paper value, GeographicLib 1°×1° cell. Labels: screen-space pills ≥14sp, total always, segments only if long enough, greedy collision, tap → detail card with copy. Imperial units: not yet.
+
+## 17. Phase 4 — persistence (done)
+- `sqlite3` package (FFI, no codegen) instead of Drift: hand-written schema v1 (`project`, `layer`, `feature`, `kv`), `PRAGMA user_version` migrations, WAL, foreign keys with cascade.
+- Autosave: debounced 500 ms + on app pause/inactive; incremental (identity diff of immutable features; z-order rewritten only if order changed); one transaction per save; rollback + full rewrite on error; status icon (saved / saving / FAILED).
+- Camera saved (1 s debounce) and restored per project; tool prefs (color, size, input mode) and basemap persisted.
+- Corrupt DB: `quick_check` on open; bad file moved to `*.corrupt-<ts>` and a fresh DB created (user is told).
+- Projects: list / new / rename / delete (confirm) / open; last project reopens on launch.
+- Not done: undo history is not persisted (cleared on load); in-progress stroke journal (a stroke is lost if the process dies mid-stroke; finished shapes are safe within ≤500 ms).

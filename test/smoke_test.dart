@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mapscetch/app/draw_screen.dart';
+import 'package:mapscetch/data/persistence.dart';
+import 'package:mapscetch/data/repository.dart';
 import 'package:mapscetch/domain/feature.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:mapscetch/state/state.dart';
 
 void main() {
@@ -12,13 +15,17 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const ProviderScope(
-      child: MaterialApp(home: DrawScreen()),
+    final repo = SqliteRepository(sqlite3.openInMemory());
+    final container = ProviderContainer(overrides: [repositoryProvider.overrideWithValue(repo)]);
+    addTearDown(container.dispose);
+    container.read(persistenceProvider).bootstrap();
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: DrawScreen()),
     ));
     await tester.pump(const Duration(milliseconds: 200));
     expect(tester.takeException(), isNull);
 
-    final container = ProviderScope.containerOf(tester.element(find.byType(DrawScreen)));
     container.read(toolProvider.notifier).setTool(ToolKind.measureLine);
     await tester.pump();
 

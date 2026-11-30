@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/repository.dart' show CameraPos, ProjectData;
 import '../domain/feature.dart';
 
 enum DrawInput { stylusOnly, stylusAndFinger, fingerOnly }
@@ -70,6 +71,10 @@ class ProjectState {
     this.undo = const [],
     this.redo = const [],
     this.layerSeq = 1,
+    this.projectId = '',
+    this.projectName = '',
+    this.loadSerial = 0,
+    this.startCamera,
   });
 
   final List<Layer> layers;
@@ -79,6 +84,14 @@ class ProjectState {
   final List<Command> undo;
   final List<Command> redo;
   final int layerSeq;
+
+  /// Id/name of the open project ('' = none loaded yet).
+  final String projectId;
+  final String projectName;
+
+  /// Incremented on every project load (UI moves the camera on change).
+  final int loadSerial;
+  final CameraPos? startCamera;
 
   bool get canUndo => undo.isNotEmpty;
   bool get canRedo => redo.isNotEmpty;
@@ -116,8 +129,13 @@ class ProjectState {
     List<Command>? undo,
     List<Command>? redo,
     int? layerSeq,
+    String? projectName,
   }) =>
       ProjectState(
+        projectId: projectId,
+        projectName: projectName ?? this.projectName,
+        loadSerial: loadSerial,
+        startCamera: startCamera,
         layers: layers ?? this.layers,
         activeLayerId: activeLayerId ?? this.activeLayerId,
         features: features ?? this.features,
@@ -251,6 +269,27 @@ class ProjectNotifier extends Notifier<ProjectState> {
     final c = state.redo.last;
     state = c.apply(state).copyWith(
         redo: state.redo.sublist(0, state.redo.length - 1), undo: [...state.undo, c]);
+  }
+
+  /// Replace everything with [d] (history is not persisted -> cleared).
+  void load(ProjectData d) {
+    _eraseSnap = null;
+    state = ProjectState(
+      layers: d.layers,
+      activeLayerId: d.activeLayerId,
+      features: d.features,
+      layerSeq: d.layerSeq,
+      projectId: d.id,
+      projectName: d.name,
+      loadSerial: state.loadSerial + 1,
+      startCamera: d.camera,
+    );
+  }
+
+  void renameProject(String name) {
+    final n = name.trim();
+    if (n.isEmpty) return;
+    state = state.copyWith(projectName: n);
   }
 
   // partial erase: live updates without history, one undo step per stroke

@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 
+import '../data/persistence.dart';
 import '../domain/feature.dart';
 import '../input/draw_session.dart';
 import '../input/map_input_layer.dart';
@@ -12,11 +14,13 @@ import '../render/measure_labels.dart';
 import '../spike/input_test_screen.dart' show InputTestScreen;
 import '../state/state.dart';
 import 'map_screen.dart' show MapScreen;
+import 'projects_screen.dart';
 
 const _start = LatLng(52.3731, 4.8922);
 
 class DrawScreen extends ConsumerStatefulWidget {
-  const DrawScreen({super.key});
+  const DrawScreen({super.key, this.dbRecovered = false});
+  final bool dbRecovered;
 
   @override
   ConsumerState<DrawScreen> createState() => _DrawScreenState();
@@ -28,6 +32,22 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   BaseMap _base = baseMaps.first;
   double _rotation = 0;
   bool _panelOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final saved = ref.read(persistenceProvider).savedBasemap;
+    for (final b in baseMaps) {
+      if (b.id.name == saved && b.available) _base = b;
+    }
+    if (widget.dbRecovered) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _toast('Database was damaged and has been reset. The old file was kept aside.');
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -63,13 +83,24 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         ]),
       ),
     );
-    if (picked != null) setState(() => _base = picked);
+    if (picked != null) {
+      ref.read(persistenceProvider).setBasemap(picked.id.name);
+      setState(() => _base = picked);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final project = ref.watch(projectProvider);
     final ts = ref.watch(toolProvider);
+    ref.watch(persistenceProvider); // keep autosave alive
+    ref.listen(projectProvider.select((s) => s.loadSerial), (prev, _) {
+      _session.cancel();
+      final c = ref.read(projectProvider).startCamera;
+      if (prev != null && c != null) {
+        _controller.moveAndRotate(LatLng(c.lat, c.lon), c.zoom, c.rotation);
+      }
+    });
     ref.listen(toolProvider.select((s) => s.tool), (_, t) {
       _session.cancel();
       if (t != ToolKind.select) ref.read(projectProvider.notifier).select(null);
@@ -80,12 +111,17 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         FlutterMap(
           mapController: _controller,
           options: MapOptions(
-            initialCenter: _start,
-            initialZoom: 18,
+            initialCenter: project.startCamera == null
+                ? _start
+                : LatLng(project.startCamera!.lat, project.startCamera!.lon),
+            initialZoom: project.startCamera?.zoom ?? 18,
+            initialRotation: project.startCamera?.rotation ?? 0,
             minZoom: 2,
             maxZoom: 22,
             interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
             onPositionChanged: (cam, _) {
+              ref.read(persistenceProvider).cameraChanged(
+                  cam.center.latitude, cam.center.longitude, cam.zoom, cam.rotation);
               if (cam.rotation != _rotation) setState(() => _rotation = cam.rotation);
             },
           ),
@@ -138,6 +174,11 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
                 onDev: () => _devMenu(context),
                 layer: project.activeLayer,
                 onPanel: () => setState(() => _panelOpen = !_panelOpen),
+                projectName: project.projectName,
+                status: ref.read(persistenceProvider).status,
+                onProjects: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const ProjectsScreen()),
+                ),
               ),
             ])),
             if (_panelOpen)
@@ -392,12 +433,16 @@ class _TopRight extends ConsumerWidget {
     required this.ts, required this.base, required this.rotation,
     required this.onBase, required this.onNorth, required this.onDev,
     required this.layer, required this.onPanel,
+    required this.projectName, required this.onProjects, required this.status,
   });
   final ToolState ts;
   final BaseMap base;
   final double rotation;
   final VoidCallback onBase, onNorth, onDev, onPanel;
   final Layer layer;
+  final String projectName;
+  final VoidCallback onProjects;
+  final ValueListenable<SaveStatus> status;
 
   static const _inputInfo = {
     DrawInput.stylusOnly: ('Stylus only', Icons.edit),
@@ -423,6 +468,28 @@ class _TopRight extends ConsumerWidget {
       btn(icon, '$label (tap to change)', () => n.setInput(next)),
       const SizedBox(width: 4),
       btn(Icons.layers, 'Basemap: ${base.name}', onBase),
+      const SizedBox(width: 4),
+      ValueListenableBuilder<SaveStatus>(
+        valueListenable: status,
+        builder: (context, st, child) => Tooltip(
+          message: switch (st) {
+            SaveStatus.saved => 'Saved',
+            SaveStatus.pending => 'Saving…',
+            SaveStatus.error => 'SAVE FAILED',
+          },
+          child: Icon(
+            switch (st) {
+              SaveStatus.saved => Icons.cloud_done_outlined,
+              SaveStatus.pending => Icons.sync,
+              SaveStatus.error => Icons.error,
+            },
+            size: 20,
+            color: st == SaveStatus.error ? Colors.red : Colors.black54,
+          ),
+        ),
+      ),
+      const SizedBox(width: 4),
+      btn(Icons.folder_open, 'Projects: $projectName', onProjects),
       const SizedBox(width: 4),
       btn(Icons.bug_report_outlined, 'Dev tools', onDev),
       const SizedBox(width: 4),
