@@ -1,0 +1,89 @@
+import 'dart:math';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_map/flutter_map.dart';
+
+import '../domain/feature.dart';
+import '../spike/spike_data.dart' show kRefZoom;
+
+/// Renders features with ONE canvas transform (no per-vertex reprojection).
+class DrawingOverlay extends StatelessWidget {
+  const DrawingOverlay({super.key, required this.features});
+  final List<Feature> features;
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
+    return MobileLayerTransformer(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          size: Size.infinite,
+          painter: FeaturePainter(camera, features),
+        ),
+      ),
+    );
+  }
+}
+
+/// Draft (in-progress) shape; repaints on notifier only.
+class DraftOverlay extends StatelessWidget {
+  const DraftOverlay({super.key, required this.draft});
+  final ValueNotifier<Feature?> draft;
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
+    return MobileLayerTransformer(
+      child: RepaintBoundary(
+        child: ValueListenableBuilder<Feature?>(
+          valueListenable: draft,
+          builder: (context, f, child) => CustomPaint(
+            size: Size.infinite,
+            painter: FeaturePainter(camera, f == null ? const [] : [f]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FeaturePainter extends CustomPainter {
+  FeaturePainter(this.camera, this.features);
+  final MapCamera camera;
+  final List<Feature> features;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = pow(2, camera.zoom - kRefZoom).toDouble();
+    final origin = camera.pixelOrigin;
+    final view = camera.nonRotatedSize;
+    final visible = Rect.fromLTWH(
+        origin.dx / scale, origin.dy / scale, view.width / scale, view.height / scale);
+
+    canvas.save();
+    canvas.translate(-origin.dx, -origin.dy);
+    canvas.scale(scale);
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()..style = PaintingStyle.fill;
+    for (final f in features) {
+      if (!visible.overlaps(f.refBounds.inflate(64 / scale))) continue;
+      final screenW = (f.style.widthRef * scale).clamp(1.0, 64.0);
+      if (f.closed) {
+        fill.color = Color(f.style.color).withValues(alpha: 0.18);
+        canvas.drawPath(f.refPath, fill);
+      }
+      stroke
+        ..color = Color(f.style.color)
+        ..strokeWidth = screenW / scale;
+      canvas.drawPath(f.refPath, stroke);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(FeaturePainter old) =>
+      old.camera != camera || !identical(old.features, features) || features.length < 2;
+}

@@ -1,0 +1,433 @@
+import 'dart:math';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart' show Distance, LatLng;
+
+import '../domain/feature.dart';
+import '../geo/simplify.dart';
+import '../spike/spike_data.dart' show kRefZoom;
+import '../state/state.dart';
+import 'draw_session.dart';
+
+enum _Role { draw, nav, ignored }
+
+class _Ptr {
+  _Ptr(this.kind, this.pos, this.role);
+  final PointerDeviceKind kind;
+  Offset pos;
+  _Role role;
+}
+
+/// Single pointer router: decides per pointer whether it draws or navigates
+/// (pan / pinch-zoom / rotate). flutter_map's own gestures are disabled.
+/// Rules: see docs/PLAN_TECHNICAL.md §6.
+class MapInputLayer extends ConsumerStatefulWidget {
+  const MapInputLayer({super.key, required this.controller, required this.session});
+  final MapController controller;
+  final DrawSession session;
+
+  @override
+  ConsumerState<MapInputLayer> createState() => _MapInputLayerState();
+}
+
+class _MapInputLayerState extends ConsumerState<MapInputLayer> {
+  static const _palmWindow = Duration(milliseconds: 300);
+
+  final _ptrs = <int, _Ptr>{};
+  int? _drawPointer;
+  DateTime _lastStylus = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // freehand/circle/box capture
+  final _scr = <Offset>[];
+  Offset? _anchor;
+  Offset? _downPos;
+
+  // line/polygon double-tap finish
+  DateTime _lastVertexAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // navigation gesture start state
+  MapCamera? _navCam;
+  List<int> _navIds = const [];
+  Map<int, Offset> _navStart = {};
+  double _alpha0 = 0, _k = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.onFinish = finish;
+    widget.session.onBackVertex = backVertex;
+  }
+
+  @override
+  void dispose() {
+    widget.session.onFinish = null;
+    widget.session.onBackVertex = null;
+    super.dispose();
+  }
+
+  void backVertex() {
+    final pts = widget.session.pending.value;
+    if (pts.isEmpty) return;
+    final next = pts.sublist(0, pts.length - 1);
+    widget.session.setPending(next);
+    if (next.isEmpty) {
+      widget.session.setDraft(null);
+    } else {
+      final d = widget.session.draft.value;
+      final ts = ref.read(toolProvider);
+      final s = _style(ts);
+      widget.session.setDraft(ts.tool == ToolKind.line
+          ? LineFeature(id: 'draft', layerId: 'default', style: s, points: next)
+          : PolygonFeature(id: 'draft', layerId: 'default', style: s, points: next));
+      if (d == null) return;
+    }
+  }
+
+  MapCamera get _cam => widget.controller.camera;
+  LatLng _ll(Offset o) => _cam.screenOffsetToLatLng(o);
+
+  bool _isStylus(PointerDeviceKind k) =>
+      k == PointerDeviceKind.stylus || k == PointerDeviceKind.invertedStylus;
+
+  bool _allowed(PointerDeviceKind k, DrawInput m) {
+    switch (m) {
+      case DrawInput.stylusOnly:
+        return _isStylus(k);
+      case DrawInput.stylusAndFinger:
+        return _isStylus(k) || k == PointerDeviceKind.touch;
+      case DrawInput.fingerOnly:
+        return k == PointerDeviceKind.touch;
+    }
+  }
+
+  bool get _stylusNear =>
+      DateTime.now().difference(_lastStylus) < _palmWindow ||
+      _ptrs.values.any((p) => _isStylus(p.kind));
+
+  StyleSpec _style(ToolState ts) {
+    final scale = pow(2, _cam.zoom - kRefZoom).toDouble();
+    return StyleSpec(color: ts.color, widthRef: ts.sizePx / scale);
+  }
+
+  // ---------------- pointer events ----------------
+
+  void _onDown(PointerDownEvent e) {
+    final ts = ref.read(toolProvider);
+    final stylus = _isStylus(e.kind);
+    if (stylus) _lastStylus = DateTime.now();
+
+    // Palm rejection: ignore finger while pen is near (unless finger-only mode).
+    if (e.kind == PointerDeviceKind.touch &&
+        ts.input != DrawInput.fingerOnly &&
+        _stylusNear) {
+      _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.ignored);
+      return;
+    }
+
+    final navTouches = _ptrs.values.where((p) => p.role == _Role.nav).length;
+    final canDraw = ts.tool != ToolKind.pan && _allowed(e.kind, ts.input);
+
+    if (canDraw && _drawPointer == null && navTouches == 0) {
+      _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.draw);
+      _drawPointer = e.pointer;
+      _beginDraw(e.localPosition, ts);
+      return;
+    }
+
+    // A second finger cancels an in-progress finger stroke -> navigate.
+    if (_drawPointer != null && e.kind == PointerDeviceKind.touch) {
+      final dp = _ptrs[_drawPointer!];
+      if (dp != null && dp.kind == PointerDeviceKind.touch) {
+        _cancelDrawStroke();
+        dp.role = _Role.nav;
+        _drawPointer = null;
+      }
+    }
+    if (_drawPointer == null || e.kind == PointerDeviceKind.touch) {
+      _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.nav);
+      _resetNav();
+    } else {
+      _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.ignored);
+    }
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    final p = _ptrs[e.pointer];
+    if (p == null) return;
+    p.pos = e.localPosition;
+    if (_isStylus(p.kind)) _lastStylus = DateTime.now();
+    switch (p.role) {
+      case _Role.draw:
+        _updateDraw(e.localPosition);
+      case _Role.nav:
+        _updateNav();
+      case _Role.ignored:
+        break;
+    }
+  }
+
+  void _onUp(PointerEvent e) {
+    final p = _ptrs.remove(e.pointer);
+    if (p == null) return;
+    if (_isStylus(p.kind)) _lastStylus = DateTime.now();
+    if (p.role == _Role.draw) {
+      _drawPointer = null;
+      if (e is PointerCancelEvent) {
+        _cancelDrawStroke();
+      } else {
+        _endDraw(e.localPosition);
+      }
+    } else if (p.role == _Role.nav) {
+      _resetNav();
+    }
+  }
+
+  void _onHover(PointerHoverEvent e) {
+    if (_isStylus(e.kind)) _lastStylus = DateTime.now();
+    final ts = ref.read(toolProvider);
+    if (_allowed(e.kind, ts.input)) _rubber(e.localPosition, ts);
+  }
+
+  void _onSignal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    final cam = _cam;
+    final z = cam.clampZoom(cam.zoom - e.scrollDelta.dy / 300);
+    _apply(cam, _ll(e.localPosition), e.localPosition, z, cam.rotation);
+  }
+
+  // ---------------- navigation ----------------
+
+  void _resetNav() {
+    _navIds = _ptrs.entries
+        .where((e) => e.value.role == _Role.nav)
+        .map((e) => e.key)
+        .take(2)
+        .toList();
+    _navStart = {for (final id in _navIds) id: _ptrs[id]!.pos};
+    _navCam = _cam;
+    if (_navIds.length == 2) {
+      final cam = _navCam!;
+      final a = _navStart[_navIds[0]]!, b = _navStart[_navIds[1]]!;
+      final llA = cam.screenOffsetToLatLng(a), llB = cam.screenOffsetToLatLng(b);
+      double ang(MapCamera c) {
+        final d = c.latLngToScreenOffset(llB) - c.latLngToScreenOffset(llA);
+        return atan2(d.dy, d.dx);
+      }
+
+      final c0 = cam.withRotation(0);
+      final c1 = cam.withRotation(1);
+      _alpha0 = ang(c0);
+      var diff = ang(c1) - _alpha0;
+      diff = atan2(sin(diff), cos(diff));
+      _k = diff >= 0 ? 1 : -1; // sign: screen angle vs map rotation
+    }
+  }
+
+  void _updateNav() {
+    final cam = _navCam;
+    if (cam == null || _navIds.isEmpty) return;
+    if (_navIds.length == 1) {
+      final id = _navIds.first;
+      final p = _ptrs[id];
+      if (p == null) return;
+      final delta = p.pos - _navStart[id]!;
+      final center = cam.screenOffsetToLatLng(cam.size.center(Offset.zero) - delta);
+      widget.controller.moveAndRotate(center, cam.zoom, cam.rotation);
+      return;
+    }
+    final pa = _ptrs[_navIds[0]], pb = _ptrs[_navIds[1]];
+    if (pa == null || pb == null) return;
+    final a0 = _navStart[_navIds[0]]!, b0 = _navStart[_navIds[1]]!;
+    final d0 = (b0 - a0).distance;
+    final d1 = (pb.pos - pa.pos).distance;
+    if (d0 < 1) return;
+    final z = cam.clampZoom(cam.zoom + log(d1 / d0) / ln2);
+    final thetaNow = atan2((pb.pos - pa.pos).dy, (pb.pos - pa.pos).dx);
+    var r = _k * (thetaNow - _alpha0) * 180 / pi;
+    r = ((r % 360) + 360) % 360;
+    final focalLL = cam.screenOffsetToLatLng((a0 + b0) / 2);
+    _apply(cam, focalLL, (pa.pos + pb.pos) / 2, z, r);
+  }
+
+  /// Set zoom/rotation and recentre so [focalLL] sits at screen [focal].
+  void _apply(MapCamera cam, LatLng focalLL, Offset focal, double zoom, double rot) {
+    final c0 = cam.withRotation(rot).withPosition(center: cam.center, zoom: zoom);
+    final d = c0.latLngToScreenOffset(focalLL) - focal;
+    final center = c0.screenOffsetToLatLng(c0.size.center(Offset.zero) + d);
+    widget.controller.moveAndRotate(center, zoom, rot);
+  }
+
+  // ---------------- drawing ----------------
+
+  FreehandFeature _fh(List<LatLng> pts, StyleSpec s) => FreehandFeature(
+      id: 'draft', layerId: 'default', style: s, points: pts);
+
+  void _beginDraw(Offset pos, ToolState ts) {
+    _downPos = pos;
+    switch (ts.tool) {
+      case ToolKind.freehand:
+        _scr
+          ..clear()
+          ..add(pos);
+        widget.session.setDraft(_fh([_ll(pos)], _style(ts)));
+      case ToolKind.circle:
+      case ToolKind.box:
+        _anchor = pos;
+      case ToolKind.line:
+      case ToolKind.polygon:
+        _rubber(pos, ts);
+      case ToolKind.pan:
+        break;
+    }
+  }
+
+  void _updateDraw(Offset pos) {
+    final ts = ref.read(toolProvider);
+    switch (ts.tool) {
+      case ToolKind.freehand:
+        _scr.add(pos);
+        widget.session.setDraft(_fh([for (final o in _scr) _ll(o)], _style(ts)));
+      case ToolKind.circle:
+        final a = _anchor;
+        if (a == null) return;
+        final c = _ll(a);
+        widget.session.setDraft(CircleFeature(
+            id: 'draft', layerId: 'default', style: _style(ts),
+            center: c, radiusM: const Distance()(c, _ll(pos))));
+      case ToolKind.box:
+        final a = _anchor;
+        if (a == null) return;
+        widget.session.setDraft(BoxFeature(
+            id: 'draft', layerId: 'default', style: _style(ts), corners: _boxCorners(a, pos)));
+      case ToolKind.line:
+      case ToolKind.polygon:
+        _rubber(pos, ts);
+      case ToolKind.pan:
+        break;
+    }
+  }
+
+  List<LatLng> _boxCorners(Offset a, Offset b) => [
+        _ll(a),
+        _ll(Offset(b.dx, a.dy)),
+        _ll(b),
+        _ll(Offset(a.dx, b.dy)),
+      ];
+
+  void _rubber(Offset pos, ToolState ts) {
+    if (ts.tool != ToolKind.line && ts.tool != ToolKind.polygon) return;
+    final pts = widget.session.pending.value;
+    if (pts.isEmpty) return;
+    final all = [...pts, _ll(pos)];
+    final s = _style(ts);
+    widget.session.setDraft(ts.tool == ToolKind.line
+        ? LineFeature(id: 'draft', layerId: 'default', style: s, points: all)
+        : PolygonFeature(id: 'draft', layerId: 'default', style: s, points: all));
+  }
+
+  void _endDraw(Offset pos) {
+    final ts = ref.read(toolProvider);
+    final style = _style(ts);
+    final moved = _downPos == null ? 0.0 : (pos - _downPos!).distance;
+    switch (ts.tool) {
+      case ToolKind.freehand:
+        if (_scr.length >= 2 && moved >= 0 && _extent(_scr) >= 3) {
+          final keep = douglasPeuckerIndices(_scr, 0.8);
+          final pts = [for (final i in keep) _ll(_scr[i])];
+          _commit(FreehandFeature(
+              id: newFeatureId(), layerId: 'default', style: style, points: pts));
+        }
+        widget.session.setDraft(null);
+      case ToolKind.circle:
+        final d = widget.session.draft.value;
+        if (d is CircleFeature && moved >= 4) {
+          _commit(CircleFeature(
+              id: newFeatureId(), layerId: 'default', style: style,
+              center: d.center, radiusM: d.radiusM));
+        }
+        widget.session.setDraft(null);
+      case ToolKind.box:
+        final a = _anchor;
+        if (a != null && moved >= 4) {
+          _commit(BoxFeature(
+              id: newFeatureId(), layerId: 'default', style: style,
+              corners: _boxCorners(a, pos)));
+        }
+        widget.session.setDraft(null);
+      case ToolKind.line:
+      case ToolKind.polygon:
+        _addVertex(pos, ts);
+      case ToolKind.pan:
+        break;
+    }
+    _anchor = null;
+    _scr.clear();
+  }
+
+  double _extent(List<Offset> pts) {
+    var minX = pts.first.dx, maxX = minX, minY = pts.first.dy, maxY = minY;
+    for (final p in pts) {
+      minX = min(minX, p.dx); maxX = max(maxX, p.dx);
+      minY = min(minY, p.dy); maxY = max(maxY, p.dy);
+    }
+    return max(maxX - minX, maxY - minY);
+  }
+
+  void _addVertex(Offset pos, ToolState ts) {
+    final pts = widget.session.pending.value;
+    final now = DateTime.now();
+    // Double-tap on last vertex => finish.
+    if (pts.isNotEmpty) {
+      final last = _cam.latLngToScreenOffset(pts.last);
+      if ((last - pos).distance < 14 &&
+          now.difference(_lastVertexAt) < const Duration(milliseconds: 450)) {
+        finish();
+        return;
+      }
+    }
+    _lastVertexAt = now;
+    widget.session.setPending([...pts, _ll(pos)]);
+    _rubber(pos, ts);
+  }
+
+  void _cancelDrawStroke() {
+    final ts = ref.read(toolProvider);
+    _anchor = null;
+    _scr.clear();
+    if (ts.tool != ToolKind.line && ts.tool != ToolKind.polygon) {
+      widget.session.setDraft(null);
+    }
+  }
+
+  void _commit(Feature f) => ref.read(projectProvider.notifier).add(f);
+
+  /// Called by the Done chip / double-tap.
+  void finish() {
+    final ts = ref.read(toolProvider);
+    final pts = widget.session.pending.value;
+    final style = _style(ts);
+    if (ts.tool == ToolKind.line && pts.length >= 2) {
+      _commit(LineFeature(id: newFeatureId(), layerId: 'default', style: style, points: pts));
+    } else if (ts.tool == ToolKind.polygon && pts.length >= 3) {
+      _commit(PolygonFeature(id: newFeatureId(), layerId: 'default', style: style, points: pts));
+    }
+    widget.session.cancel();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _onDown,
+      onPointerMove: _onMove,
+      onPointerUp: _onUp,
+      onPointerCancel: _onUp,
+      onPointerHover: _onHover,
+      onPointerSignal: _onSignal,
+      child: const SizedBox.expand(),
+    );
+  }
+}
