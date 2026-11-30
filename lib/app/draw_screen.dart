@@ -92,8 +92,8 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         Positioned.fill(child: MapInputLayer(controller: _controller, session: _session)),
         SafeArea(
           child: Stack(children: [
-            Positioned(left: 8, top: 8, bottom: 8, child: _ToolStrip(ts: ts)),
-            Positioned(top: 8, left: 96, right: 8, child: _TopBar(
+            Positioned(left: 8, top: 64, bottom: 64, child: Align(alignment: Alignment.topLeft, child: _ToolStrip(ts: ts))),
+            Positioned(top: 8, left: 8, right: 8, child: _TopBar(
               ts: ts,
               base: _base,
               rotation: _rotation,
@@ -101,7 +101,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
               onNorth: () => _controller.rotate(0),
               onDev: () => _devMenu(context),
             )),
-            Positioned(left: 96, bottom: 8, child: _UndoRedo(project: project)),
+            Positioned(left: 8, bottom: 8, child: _UndoRedo(project: project)),
             Positioned(
               bottom: 8,
               left: 0,
@@ -158,7 +158,9 @@ class _ToolStrip extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final n = ref.read(toolProvider.notifier);
     return Card(
-      child: SingleChildScrollView(
+      child: SizedBox(
+        width: 76,
+        child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           for (final e in _toolIcons.entries)
             _ToolButton(
@@ -172,16 +174,16 @@ class _ToolStrip extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Wrap(
-              spacing: 4,
-              runSpacing: 4,
+              spacing: 6,
+              runSpacing: 6,
               alignment: WrapAlignment.center,
               children: [
                 for (final c in kPalette)
                   GestureDetector(
                     onTap: () => n.setColor(c),
                     child: Container(
-                      width: 36,
-                      height: 36,
+                      width: 30,
+                      height: 30,
                       decoration: BoxDecoration(
                         color: Color(c),
                         shape: BoxShape.circle,
@@ -199,6 +201,7 @@ class _ToolStrip extends ConsumerWidget {
           _SizeButton(ts: ts),
           const SizedBox(height: 4),
         ]),
+      ),
       ),
     );
   }
@@ -218,8 +221,8 @@ class _ToolButton extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(12),
           child: Container(
-            width: 56,
-            height: 56,
+            width: 60,
+            height: 52,
             margin: const EdgeInsets.all(2),
             decoration: BoxDecoration(
               color: selected ? Theme.of(context).colorScheme.primaryContainer : null,

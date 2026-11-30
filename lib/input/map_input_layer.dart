@@ -234,7 +234,7 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       final p = _ptrs[id];
       if (p == null) return;
       final delta = p.pos - _navStart[id]!;
-      final center = cam.screenOffsetToLatLng(cam.size.center(Offset.zero) - delta);
+      final center = cam.screenOffsetToLatLng(cam.nonRotatedSize.center(Offset.zero) - delta);
       widget.controller.moveAndRotate(center, cam.zoom, cam.rotation);
       return;
     }
@@ -256,7 +256,7 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
   void _apply(MapCamera cam, LatLng focalLL, Offset focal, double zoom, double rot) {
     final c0 = cam.withRotation(rot).withPosition(center: cam.center, zoom: zoom);
     final d = c0.latLngToScreenOffset(focalLL) - focal;
-    final center = c0.screenOffsetToLatLng(c0.size.center(Offset.zero) + d);
+    final center = c0.screenOffsetToLatLng(c0.nonRotatedSize.center(Offset.zero) + d);
     widget.controller.moveAndRotate(center, zoom, rot);
   }
 

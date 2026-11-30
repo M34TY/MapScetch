@@ -35,7 +35,7 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 - Input latency budget p95 <50ms ink; use coalesced pointer events; evaluate Android low-latency/predicted input in Phase 1.
 
 ## 5. Size scaling
-- `renderWidthPx = widthRef * 2^(zoom − Zref)`, clamp [1, 64] px. Clamp badge shown on size button when active. At clamps stroke looks screen-constant — documented.
+- `renderWidthPx = widthRef * 2^(zoom − Zref)`, clamp [1, 1024] px (64 was too low: a 4px line hit max after 4 zoom levels). Clamp badge shown on size button when active. At clamps stroke looks screen-constant — documented.
 - Size button: live dot preview; sheet with slider + presets (XS–XL); long-press = shortcut to sheet. Cursor ring preview for stylus hover.
 - Later: screen-constant mode per layer.
 

@@ -70,7 +70,7 @@ class FeaturePainter extends CustomPainter {
     final fill = Paint()..style = PaintingStyle.fill;
     for (final f in features) {
       if (!visible.overlaps(f.refBounds.inflate(64 / scale))) continue;
-      final screenW = (f.style.widthRef * scale).clamp(1.0, 64.0);
+      final screenW = (f.style.widthRef * scale).clamp(1.0, 1024.0);
       if (f.closed) {
         fill.color = Color(f.style.color).withValues(alpha: 0.18);
         canvas.drawPath(f.refPath, fill);
