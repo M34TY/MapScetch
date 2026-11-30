@@ -23,7 +23,7 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 ## 3. Geometry spec
 - Storage: WGS84 lat/lon. Latitude clamped ±85.0511°; longitudes unwrapped; antimeridian-crossing shapes split for rendering only.
 - **Circle** = center + radius (m); rendered as polygon sampled by Karney direct problem (N adaptive, ≥64). True ground circle.
-- **Box** = map-aligned (axis-aligned in Mercator): store 4 corners explicitly (no 2-corner assumption). Long edges densified when measured/rendered geodesically (edge model: **geodesic edges for measurement; stored vertices straight in Mercator** — declare in UI "map box").
+- **Box** = rotatable rectangle: store 4 corners explicitly (center+size+angle on edit; no 2-corner assumption). Long edges densified when measured/rendered geodesically (edge model: **geodesic edges for measurement; stored vertices straight in Mercator** — declare in UI "map box").
 - Polygon validation: reject <3 vertices; flag self-intersection (measure area warn); winding normalized; area absolute value; polygons > hemisphere unsupported.
 - Freehand: DP simplification ~0.5px at ref zoom at capture (permanent), discard strokes <3px or <80ms.
 
@@ -38,6 +38,9 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 - `renderWidthPx = widthRef * 2^(zoom − Zref)`, clamp [1, 64] px. Clamp badge shown on size button when active. At clamps stroke looks screen-constant — documented.
 - Size button: live dot preview; sheet with slider + presets (XS–XL); long-press = shortcut to sheet. Cursor ring preview for stylus hover.
 - Later: screen-constant mode per layer.
+
+## 5b. Map rotation (now in MVP)
+- Camera has bearing. Overlay uses same transform incl. rotation. Labels/handles stay upright (counter-rotate). Compass button resets north. Hit-testing in world space. Add rotation to perf + test matrix. Two-finger twist rotates; draw mode locks rotation while stroke active.
 
 ## 6. Input & gestures
 - Modes: Pan, Draw(tool), Measure(line|area), Select. Mode chip always visible.
@@ -59,7 +62,7 @@ Commands (merge-keyed, e.g. freehand/drag coalesce into one) for undo/redo. Dept
 
 ## 9. Basemaps
 - Registry `BaseMap{id,name,urlTemplate,attribution,tileSize,maxZoom,maxNativeZoom,requiresKey,regionBounds,type(xyz|wmts)}`.
-- MapTiler: OSM/streets, Satellite (Topo v1.1). PDOK WMTS aerial (NL, `service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0`) with year-layer picker; show capture-date metadata. Region-limited layers greyed outside bounds.
+- MapTiler: OSM/streets, Satellite (Topo v1.1). PDOK infrared (CIR) WMTS + AHN LiDAR canopy-free hillshade/DTM (NL, confirm exact layers Phase 0); year picker + capture-date metadata. Tiles: MapTiler/Stadia free tier, non-commercial. Region-limited layers greyed outside bounds.
 - Keys restricted (package+SHA-1) or proxied; supplied via `--dart-define`; never committed. Attribution overlay always visible & tappable (+ in screenshots).
 - Tile error UX: offline banner, 429/403 handling, missing-key state; drawing continues.
 - Google Maps: excluded (ToS).

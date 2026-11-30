@@ -8,8 +8,8 @@ Tablet-first Android app to **draw on top of real maps**. Functional field UI. Q
 ## 2. MVP scope (cut after review)
 | # | Feature | MVP | Later |
 |---|---------|-----|-------|
-| 1 | Basemaps | OSM, Satellite, NL aerial (PDOK, year picker) | Topo (v1.1), more regions |
-| 2 | Tools | Line, Polygon, Circle, Box, Freehand + Measure (length + area) | Text notes, symbols |
+| 1 | Basemaps | OSM, Satellite, NL infrared + LiDAR terrain (PDOK/AHN) | Topo (v1.1), more regions |
+| 2 | Tools | Line, Polygon, Circle, rotatable Box, Freehand + Measure (length + area) | Text notes, symbols |
 | 3 | Color | Fixed palette (8) + recents | Custom picker |
 | 4 | Size | Slider/stepper with live preview, presets sheet (visible button; long-press shortcut) | Per-layer screen-constant mode |
 | 5 | Layers | Multiple layers, active chip in top bar, hamburger panel (right) with visibility/lock/rename | Reorder, opacity |
@@ -33,7 +33,7 @@ Offline: drawing works without network (tiles cached read-through within provide
 - **Phase 0 perf spike with go/no-go gate** before building features.
 - Storage: SQLite (Drift), crash-safe, versioned.
 
-## 5. Phases (re-estimated: ~14–18 weeks, 1 dev + your review)
+## 5. Phases (re-estimated: ~15–20 weeks, 1 dev + your review)
 | Phase | Outcome | Weeks |
 |-------|---------|-------|
 | 0 Spike & foundations | Perf go/no-go (5k–20k vertices on tablet), provider + aerial source confirmed, CI, basemap switch | 2 |
@@ -66,14 +66,17 @@ Prices/ToS to be re-verified before commit.
 | Play Store gating | Privacy policy, data-safety form, early closed test |
 | Estimate | 14–18 wks, MVP cut above |
 
-## 8. Decisions needed from you
-1. **Treeless aerial**: you mean leaf-off/winter photos? Only NL (PDOK year picker) found; Flanders has true winter ortho. Which region(s)? Alternative: infrared or LiDAR canopy-free view.
-2. **Provider budget**: OK with MapTiler (free beta, ~$25–50/mo later)?
-3. **Size scaling**: stroke grows/shrinks with map (assumed). Plus optional screen-constant toggle later. OK?
-4. **Rect/Box**: map-aligned box (default) OK? **Circle**: true ground circle (meters) OK?
-5. **Offline in MVP**: drawing works offline, tile packs later. OK?
-6. **Name + package id**: `MapScetch` / `com.m34ty.mapscetch` final?
-7. **Rotation**: locked north-up in MVP. OK?
+## 8. Decisions (resolved)
+| # | Decision |
+|---|----------|
+| 1 | "Treeless aerial" = **infrared (CIR) + LiDAR canopy-free terrain view** (PDOK/AHN, NL). Replaces leaf-off idea. Exact layers confirmed in Phase 0. |
+| 2 | Tiles: **free tiers, personal/non-commercial use** (MapTiler/Stadia free keys). Revisit if app goes public/commercial. |
+| 3 | Stroke **scales with map zoom** (clamped). |
+| 4 | **Box is rotatable**. Circle = ground circle (meters). **Map itself is rotatable** (changed from north-up lock). |
+| 5 | Offline: drawing works offline + cached tiles. No tile packs yet. |
+| 6 | Name `MapScetch`, id `com.m34ty.mapscetch`. |
+
+Impact of rotation: more input/test work, compass-reset button, labels stay upright, +1-2 weeks (now ~15-20 weeks total).
 
 ## 9. Success criteria (measurable)
 - p90 raster <16ms, <1% jank, at 5k visible / 20k total vertices on reference tablet (Tab A8-class).
