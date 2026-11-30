@@ -8,6 +8,7 @@ import 'package:flutter_map/flutter_map.dart';
 import '../domain/feature.dart';
 import '../geo/format.dart';
 import '../geo/geodesy.dart';
+import '../state/settings.dart' show Units;
 
 class _Label {
   _Label(this.text, this.center, this.size, this.color, this.total, this.feature);
@@ -32,7 +33,9 @@ class MeasureLabels extends StatefulWidget {
     required this.features,
     required this.draft,
     required this.onTap,
+    this.units = Units.metric,
   });
+  final Units units;
   final MapController controller;
   final List<MeasureFeature> features;
   final ValueListenable<Feature?> draft;
@@ -86,10 +89,10 @@ class _MeasureLabelsState extends State<MeasureLabels> {
       Offset anchor;
       if (f.area) {
         if (pts.length < 3) continue;
-        totalText = formatArea(polygonArea(pts));
+        totalText = formatArea(polygonArea(pts), units: widget.units);
         anchor = cam.latLngToScreenOffset(polygonCentroid(pts));
       } else {
-        totalText = formatLength(pathLength(pts), mpp);
+        totalText = formatLength(pathLength(pts), mpp, units: widget.units);
         anchor = _alongPath(sp, 0.5);
       }
       if (view.contains(anchor)) {
@@ -102,7 +105,7 @@ class _MeasureLabelsState extends State<MeasureLabels> {
         for (var i = 0; i < n; i++) {
           final a = pts[i], b = pts[(i + 1) % pts.length];
           final sa = sp[i], sb = sp[(i + 1) % pts.length];
-          final text = formatLength(geodesicDistance(a, b), mpp);
+          final text = formatLength(geodesicDistance(a, b), mpp, units: widget.units);
           final size = _measure(text, false);
           final screenLen = (sb - sa).distance;
           if (screenLen < size.width + 16) continue;
@@ -179,26 +182,26 @@ class _MeasureLabelsState extends State<MeasureLabels> {
   }
 }
 
-String measureDetailText(MeasureFeature f) {
+String measureDetailText(MeasureFeature f, {Units units = Units.metric}) {
   final pts = f.points;
   final b = StringBuffer();
   final n = f.area ? pts.length : pts.length - 1;
   for (var i = 0; i < n; i++) {
     final d = geodesicDistance(pts[i], pts[(i + 1) % pts.length]);
-    b.writeln('Segment ${i + 1}: ${d.toStringAsFixed(2)} m');
+    b.writeln('Segment ${i + 1}: ${formatLengthExact(d, units: units)}');
   }
   if (f.area) {
-    final a = polygonArea(pts);
-    b.writeln('Perimeter: ${pathLength(pts, closed: true).toStringAsFixed(2)} m');
-    b.writeln('Area: ${a.toStringAsFixed(1)} m²  (${(a / 10000).toStringAsFixed(4)} ha)');
+    b.writeln('Perimeter: ${formatLengthExact(pathLength(pts, closed: true), units: units)}');
+    b.writeln('Area: ${formatArea(polygonArea(pts), units: units)}');
   } else {
-    b.writeln('Total: ${pathLength(pts).toStringAsFixed(2)} m');
+    b.writeln('Total: ${formatLengthExact(pathLength(pts), units: units)}');
   }
   return b.toString().trimRight();
 }
 
-Future<void> showMeasureDetail(BuildContext context, MeasureFeature f) {
-  final text = measureDetailText(f);
+Future<void> showMeasureDetail(BuildContext context, MeasureFeature f,
+    {Units units = Units.metric}) {
+  final text = measureDetailText(f, units: units);
   return showDialog<void>(
     context: context,
     builder: (d) => AlertDialog(

@@ -1,5 +1,14 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' show max;
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:geolocator/geolocator.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -11,10 +20,10 @@ import '../input/map_input_layer.dart';
 import '../map/basemap.dart';
 import '../render/drawing_overlay.dart';
 import '../render/measure_labels.dart';
-import '../spike/input_test_screen.dart' show InputTestScreen;
+import '../state/settings.dart';
 import '../state/state.dart';
-import 'map_screen.dart' show MapScreen;
 import 'projects_screen.dart';
+import 'settings_screen.dart';
 
 const _start = LatLng(52.3731, 4.8922);
 
@@ -32,6 +41,20 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   BaseMap _base = baseMaps.first;
   double _rotation = 0;
   bool _panelOpen = false;
+
+  // screenshot
+  final _shotKey = GlobalKey();
+  bool _capturing = false;
+
+  // offline banner (tile errors)
+  final _offline = ValueNotifier<bool>(false);
+  final _tileErrors = <DateTime>[];
+  Timer? _offlineClear;
+
+  // locate me
+  LatLng? _myPos;
+  double _myAcc = 0;
+  StreamSubscription<Position>? _posSub;
 
   @override
   void initState() {
@@ -51,6 +74,9 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
 
   @override
   void dispose() {
+    _posSub?.cancel();
+    _offlineClear?.cancel();
+    _offline.dispose();
     _session.dispose();
     super.dispose();
   }
@@ -65,6 +91,80 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
       behavior: SnackBarBehavior.floating,
       width: 340,
     ));
+  }
+
+  void _onTileError(TileImage tile, Object error, StackTrace? st) {
+    final now = DateTime.now();
+    _tileErrors
+      ..add(now)
+      ..removeWhere((t) => now.difference(t) > const Duration(seconds: 8));
+    if (_tileErrors.length >= 3 && !_offline.value) _offline.value = true;
+    _offlineClear?.cancel();
+    _offlineClear = Timer(const Duration(seconds: 12), () {
+      _tileErrors.clear();
+      if (mounted) _offline.value = false;
+    });
+  }
+
+  Future<void> _toggleLocate() async {
+    if (_posSub != null) {
+      await _posSub!.cancel();
+      setState(() {
+        _posSub = null;
+        _myPos = null;
+      });
+      return;
+    }
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      _toast('Turn on location services first');
+      return;
+    }
+    var perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+      _toast('Location permission denied (enable it in Android settings)');
+      return;
+    }
+    var first = true;
+    final sub = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 2),
+    ).listen((p) {
+      if (!mounted) return;
+      final ll = LatLng(p.latitude, p.longitude);
+      setState(() {
+        _myPos = ll;
+        _myAcc = p.accuracy;
+      });
+      if (first) {
+        first = false;
+        final cam = _controller.camera;
+        _controller.moveAndRotate(ll, max(cam.zoom, 18), cam.rotation);
+      }
+    }, onError: (Object e) => _toast('Location unavailable'));
+    setState(() => _posSub = sub);
+    _toast('Locating… tap again to stop');
+  }
+
+  Future<void> _shareScreenshot() async {
+    setState(() => _capturing = true); // shows full attribution text
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    try {
+      final b = _shotKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final img = await b.toImage(pixelRatio: 2);
+      final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/mapscetch_${DateTime.now().millisecondsSinceEpoch}.png');
+      await f.writeAsBytes(bytes!.buffer.asUint8List());
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(f.path)],
+        text: ref.read(projectProvider).projectName,
+      ));
+    } catch (e) {
+      _toast('Could not create screenshot');
+    } finally {
+      if (mounted) setState(() => _capturing = false);
+    }
   }
 
   Future<void> _pickBase() async {
@@ -93,6 +193,12 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   Widget build(BuildContext context) {
     final project = ref.watch(projectProvider);
     final ts = ref.watch(toolProvider);
+    final st = ref.watch(settingsProvider);
+    // sizes are shared with the small widgets below (rebuilt with this build)
+    _kBtn = st.largeButtons ? 52 : 40;
+    _kSwatch = st.largeButtons ? 34 : 24;
+    _kIcon = st.largeButtons ? 28 : 22;
+    final left = st.leftHanded;
     ref.watch(persistenceProvider); // keep autosave alive
     ref.listen(projectProvider.select((s) => s.loadSerial), (prev, _) {
       _session.cancel();
@@ -106,8 +212,30 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
       if (t != ToolKind.select) ref.read(projectProvider.notifier).select(null);
     });
 
+    Widget topRight() => _TopRight(
+          ts: ts,
+          base: _base,
+          rotation: _rotation,
+          onBase: _pickBase,
+          onNorth: () => _controller.rotate(0),
+          onLocate: _toggleLocate,
+          locating: _posSub != null,
+          onShare: _shareScreenshot,
+          onSettings: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+          layer: project.activeLayer,
+          onPanel: () => setState(() => _panelOpen = !_panelOpen),
+          projectName: project.projectName,
+          status: ref.read(persistenceProvider).status,
+          onProjects: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => const ProjectsScreen())),
+        );
+
     return Scaffold(
       body: Stack(children: [
+        RepaintBoundary(
+          key: _shotKey,
+          child: Stack(fit: StackFit.expand, children: [
         FlutterMap(
           mapController: _controller,
           options: MapOptions(
@@ -133,17 +261,50 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
               maxNativeZoom: _base.maxNativeZoom,
               maxZoom: 22,
               tileDimension: _base.tileSize.toInt(),
+              errorTileCallback: _onTileError,
             ),
+            if (_myPos != null) ...[
+              CircleLayer(circles: [
+                CircleMarker(
+                  point: _myPos!,
+                  radius: _myAcc,
+                  useRadiusInMeter: true,
+                  color: const Color(0x222979FF),
+                  borderColor: const Color(0x882979FF),
+                  borderStrokeWidth: 1,
+                ),
+              ]),
+              MarkerLayer(markers: [
+                Marker(
+                  point: _myPos!,
+                  width: 22,
+                  height: 22,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2979FF),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 3),
+                    ),
+                  ),
+                ),
+              ]),
+            ],
             DrawingOverlay(
               features: project.renderFeatures,
               hidden: _session.hidden,
               selectedId: project.selectedId,
             ),
             DraftOverlay(draft: _session.draft),
-            RichAttributionWidget(
-              alignment: AttributionAlignment.bottomRight,
-              attributions: [TextSourceAttribution(_base.attribution)],
-            ),
+            if (_capturing)
+              SimpleAttributionWidget(
+                source: Text(_base.attribution),
+                alignment: Alignment.bottomRight,
+              )
+            else
+              RichAttributionWidget(
+                alignment: AttributionAlignment.bottomRight,
+                attributions: [TextSourceAttribution(_base.attribution)],
+              ),
             const Scalebar(alignment: Alignment.bottomCenter),
           ],
         ),
@@ -158,36 +319,54 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
           controller: _controller,
           features: project.renderFeatures.whereType<MeasureFeature>().toList(),
           draft: _session.draft,
-          onTap: (f) => showMeasureDetail(context, f),
+          units: st.units,
+          onTap: (f) => showMeasureDetail(context, f, units: st.units),
+        ),
+          ]),
         ),
         SafeArea(
           child: Stack(children: [
             Positioned(top: 6, left: 6, right: 6, child: Row(children: [
-              Flexible(child: Align(alignment: Alignment.centerLeft, child: _Toolbar(ts: ts, project: project))),
-              const SizedBox(width: 8),
-              _TopRight(
-                ts: ts,
-                base: _base,
-                rotation: _rotation,
-                onBase: _pickBase,
-                onNorth: () => _controller.rotate(0),
-                onDev: () => _devMenu(context),
-                layer: project.activeLayer,
-                onPanel: () => setState(() => _panelOpen = !_panelOpen),
-                projectName: project.projectName,
-                status: ref.read(persistenceProvider).status,
-                onProjects: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const ProjectsScreen()),
+              if (left) topRight(),
+              if (left) const SizedBox(width: 8),
+              Flexible(
+                child: Align(
+                  alignment: left ? Alignment.centerRight : Alignment.centerLeft,
+                  child: _Toolbar(ts: ts, project: project),
                 ),
               ),
+              if (!left) const SizedBox(width: 8),
+              if (!left) topRight(),
             ])),
+            Positioned(
+              top: _kBtn + 22,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _offline,
+                  builder: (context, off, child) => off
+                      ? Material(
+                          color: Colors.orange.shade800,
+                          borderRadius: BorderRadius.circular(16),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                            child: Text('Map tiles not loading (offline?) — drawing still works',
+                                style: TextStyle(color: Colors.white)),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ),
             if (_panelOpen)
               Positioned(
-                top: 54,
-                right: 6,
+                top: _kBtn + 14,
+                right: left ? null : 6,
+                left: left ? 6 : null,
                 bottom: 70,
                 child: Align(
-                  alignment: Alignment.topRight,
+                  alignment: left ? Alignment.topLeft : Alignment.topRight,
                   child: _LayerPanel(
                     project: project,
                     onClose: () => setState(() => _panelOpen = false),
@@ -207,31 +386,6 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
     );
   }
 
-  void _devMenu(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.speed),
-            title: const Text('Perf spike'),
-            onTap: () {
-              Navigator.pop(c);
-              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MapScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.edit),
-            title: const Text('S Pen input test'),
-            onTap: () {
-              Navigator.pop(c);
-              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const InputTestScreen()));
-            },
-          ),
-        ]),
-      ),
-    );
-  }
 }
 
 const _toolIcons = <ToolKind, (IconData, String)>{
@@ -248,8 +402,12 @@ const _toolIcons = <ToolKind, (IconData, String)>{
   ToolKind.measureArea: (Icons.square_foot, 'Measure area'),
 };
 
-const _kBtn = 40.0;
-const _kSwatch = 24.0;
+// Set at the top of DrawScreen.build (large-buttons setting).
+double _kBtn = 40;
+double _kSwatch = 24;
+double _kIcon = 22;
+
+const _paletteNames = ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Black', 'White'];
 
 class _Toolbar extends ConsumerWidget {
   const _Toolbar({required this.ts, required this.project});
@@ -275,20 +433,34 @@ class _Toolbar extends ConsumerWidget {
               onTap: () => n.setTool(e.key),
             ),
           vDiv,
-          for (final c in kPalette)
-            GestureDetector(
-              onTap: () => n.setColor(c),
-              child: Container(
-                width: _kSwatch,
-                height: _kSwatch,
-                margin: const EdgeInsets.symmetric(horizontal: 2),
-                decoration: BoxDecoration(
-                  color: Color(c),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: ts.color == c ? Colors.teal : Colors.black26,
-                    width: ts.color == c ? 3 : 1,
+          for (var i = 0; i < kPalette.length; i++)
+            Semantics(
+              button: true,
+              selected: ts.color == kPalette[i],
+              label: 'Color ${_paletteNames[i]}',
+              child: GestureDetector(
+                onTap: () => n.setColor(kPalette[i]),
+                child: Container(
+                  width: _kSwatch,
+                  height: _kSwatch,
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  decoration: BoxDecoration(
+                    color: Color(kPalette[i]),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: ts.color == kPalette[i] ? Colors.teal : Colors.black26,
+                      width: ts.color == kPalette[i] ? 3 : 1,
+                    ),
                   ),
+                  // selected state also shown by shape (not only colour)
+                  child: ts.color == kPalette[i]
+                      ? Icon(Icons.check,
+                          size: _kSwatch * 0.6,
+                          color: ThemeData.estimateBrightnessForColor(Color(kPalette[i])) ==
+                                  Brightness.dark
+                              ? Colors.white
+                              : Colors.black)
+                      : null,
                 ),
               ),
             ),
@@ -297,25 +469,25 @@ class _Toolbar extends ConsumerWidget {
           vDiv,
           IconButton(
             visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+            constraints: BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
             padding: EdgeInsets.zero,
             onPressed: project.canUndo ? pn.undo : null,
-            icon: const Icon(Icons.undo, size: 22),
+            icon: Icon(Icons.undo, size: _kIcon),
             tooltip: 'Undo',
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+            constraints: BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
             padding: EdgeInsets.zero,
             onPressed: project.canRedo ? pn.redo : null,
-            icon: const Icon(Icons.redo, size: 22),
+            icon: Icon(Icons.redo, size: _kIcon),
             tooltip: 'Redo',
           ),
           if (project.selected != null) ...[
             vDiv,
             IconButton(
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
+              constraints: BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
               padding: EdgeInsets.zero,
               onPressed: () => pn.remove(project.selected!.id),
               icon: const Icon(Icons.delete_outline, size: 22, color: Colors.red),
@@ -349,7 +521,7 @@ class _ToolButton extends StatelessWidget {
               color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
               borderRadius: BorderRadius.circular(8),
             ),
-            child: Icon(icon, size: 22),
+            child: Icon(icon, size: _kIcon),
           ),
         ),
       );
@@ -431,17 +603,19 @@ class _SizeSheet extends ConsumerWidget {
 class _TopRight extends ConsumerWidget {
   const _TopRight({
     required this.ts, required this.base, required this.rotation,
-    required this.onBase, required this.onNorth, required this.onDev,
+    required this.onBase, required this.onNorth,
+    required this.onLocate, required this.locating,
+    required this.onShare, required this.onSettings,
     required this.layer, required this.onPanel,
     required this.projectName, required this.onProjects, required this.status,
   });
   final ToolState ts;
   final BaseMap base;
   final double rotation;
-  final VoidCallback onBase, onNorth, onDev, onPanel;
+  final VoidCallback onBase, onNorth, onLocate, onShare, onSettings, onPanel, onProjects;
+  final bool locating;
   final Layer layer;
   final String projectName;
-  final VoidCallback onProjects;
   final ValueListenable<SaveStatus> status;
 
   static const _inputInfo = {
@@ -455,20 +629,26 @@ class _TopRight extends ConsumerWidget {
     final n = ref.read(toolProvider.notifier);
     final next = DrawInput.values[(ts.input.index + 1) % DrawInput.values.length];
     final (label, icon) = _inputInfo[ts.input]!;
-    Widget btn(IconData i, String tip, VoidCallback f) => IconButton.filledTonal(
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
-          padding: EdgeInsets.zero,
-          onPressed: f,
-          icon: Icon(i, size: 22),
-          tooltip: tip,
-        );
+    Widget btn(IconData i, String tip, VoidCallback f, {bool on = false}) {
+      final style = IconButton.styleFrom(visualDensity: VisualDensity.compact);
+      final ic = Icon(i, size: _kIcon);
+      final c = BoxConstraints.tightFor(width: _kBtn, height: _kBtn);
+      return on
+          ? IconButton.filled(
+              style: style, constraints: c, padding: EdgeInsets.zero, onPressed: f, icon: ic, tooltip: tip)
+          : IconButton.filledTonal(
+              style: style, constraints: c, padding: EdgeInsets.zero, onPressed: f, icon: ic, tooltip: tip);
+    }
+
+    const gap = SizedBox(width: 4);
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (rotation != 0) ...[btn(Icons.explore, 'North', onNorth), const SizedBox(width: 4)],
+      if (rotation != 0) ...[btn(Icons.explore, 'North (reset rotation)', onNorth), gap],
       btn(icon, '$label (tap to change)', () => n.setInput(next)),
-      const SizedBox(width: 4),
+      gap,
       btn(Icons.layers, 'Basemap: ${base.name}', onBase),
-      const SizedBox(width: 4),
+      gap,
+      btn(Icons.my_location, locating ? 'Stop locating' : 'Show my location', onLocate, on: locating),
+      gap,
       ValueListenableBuilder<SaveStatus>(
         valueListenable: status,
         builder: (context, st, child) => Tooltip(
@@ -484,15 +664,23 @@ class _TopRight extends ConsumerWidget {
               SaveStatus.error => Icons.error,
             },
             size: 20,
-            color: st == SaveStatus.error ? Colors.red : Colors.black54,
+            color: st == SaveStatus.error ? Colors.red : null,
           ),
         ),
       ),
-      const SizedBox(width: 4),
+      gap,
       btn(Icons.folder_open, 'Projects: $projectName', onProjects),
-      const SizedBox(width: 4),
-      btn(Icons.bug_report_outlined, 'Dev tools', onDev),
-      const SizedBox(width: 4),
+      gap,
+      PopupMenuButton<String>(
+        tooltip: 'More',
+        icon: Icon(Icons.more_vert, size: _kIcon),
+        onSelected: (v) => v == 'share' ? onShare() : onSettings(),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'share', child: ListTile(leading: Icon(Icons.ios_share), title: Text('Share screenshot'))),
+          PopupMenuItem(value: 'settings', child: ListTile(leading: Icon(Icons.settings), title: Text('Settings'))),
+        ],
+      ),
+      gap,
       ActionChip(
         visualDensity: VisualDensity.compact,
         avatar: Icon(
@@ -502,7 +690,7 @@ class _TopRight extends ConsumerWidget {
         label: Text(layer.name),
         onPressed: onPanel,
       ),
-      const SizedBox(width: 4),
+      gap,
       btn(Icons.menu, 'Layers', onPanel),
     ]);
   }

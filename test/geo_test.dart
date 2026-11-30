@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:mapscetch/geo/erase.dart';
 import 'package:mapscetch/geo/format.dart';
 import 'package:mapscetch/geo/geodesy.dart';
+import 'package:mapscetch/state/settings.dart';
 
 void main() {
   test('vincenty: Flinders Peak -> Buninyong (Vincenty paper) 54972.271 m', () {
@@ -77,5 +78,23 @@ void main() {
     final pieces = erasePolyline([const Offset(0, 0), const Offset(100, 0)], const Offset(100, 0), 10)!;
     expect(pieces.length, 1);
     expect(pieces.single.last.dx, closeTo(90, 1e-9));
+  });
+
+  test('imperial length/area formatting', () {
+    expect(formatLength(10, 0.1, units: Units.imperial), '32.8 ft');
+    expect(formatLength(3218.69, 10, units: Units.imperial), '2.00 mi');
+    expect(formatLengthExact(100, units: Units.imperial), '328.08 ft');
+    expect(formatArea(100, units: Units.imperial), '1076 ft²');
+    expect(formatArea(8093.7, units: Units.imperial), '2.00 ac');
+    expect(formatArea(5e6, units: Units.imperial), '1.93 mi²');
+  });
+
+  test('settings json round trip and bad input falls back', () {
+    const s = AppSettings(theme: AppTheme.sun, units: Units.imperial, leftHanded: true, largeButtons: true);
+    final r = AppSettings.fromJson(s.toJson());
+    expect((r.theme, r.units, r.leftHanded, r.largeButtons),
+        (AppTheme.sun, Units.imperial, true, true));
+    expect(AppSettings.fromJson('garbage').theme, AppTheme.system);
+    expect(AppSettings.fromJson('{"theme":99}').theme, AppTheme.sun); // clamped
   });
 }

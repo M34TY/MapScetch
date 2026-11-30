@@ -7,6 +7,7 @@ import 'package:mapscetch/data/persistence.dart';
 import 'package:mapscetch/data/repository.dart';
 import 'package:mapscetch/domain/feature.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:mapscetch/state/settings.dart';
 import 'package:mapscetch/state/state.dart';
 
 void main() {
@@ -47,5 +48,39 @@ void main() {
     // a label like "xx m" is on screen
     expect(find.textContaining(RegExp(r'\d m$')), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('left-handed + large buttons + imperial render without errors; settings persist', (tester) async {
+    tester.view.physicalSize = const Size(2000, 1250);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final repo = SqliteRepository(sqlite3.openInMemory());
+    var container = ProviderContainer(overrides: [repositoryProvider.overrideWithValue(repo)]);
+    container.read(persistenceProvider).bootstrap();
+    container.read(settingsProvider.notifier)
+      ..setLeftHanded(true)
+      ..setLargeButtons(true)
+      ..setUnits(Units.imperial)
+      ..setTheme(AppTheme.sun);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: DrawScreen()),
+    ));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+    // toolbar is on the right half when left-handed
+    final pan = tester.getCenter(find.byTooltip('Pan').first);
+    final layers = tester.getCenter(find.byTooltip('Layers').first);
+    expect(pan.dx, greaterThan(layers.dx)); // controls left, toolbar right
+
+    // "restart": settings come back from the DB
+    container.dispose();
+    container = ProviderContainer(overrides: [repositoryProvider.overrideWithValue(repo)]);
+    addTearDown(container.dispose);
+    container.read(persistenceProvider).bootstrap();
+    final r = container.read(settingsProvider);
+    expect((r.leftHanded, r.largeButtons, r.units, r.theme),
+        (true, true, Units.imperial, AppTheme.sun));
   });
 }

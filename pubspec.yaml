@@ -41,6 +41,8 @@ dependencies:
   sqlite3: ^3.9.2
   path_provider: ^2.1.6
   path: ^1.9.1
+  geolocator: ^14.1.2
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_test:

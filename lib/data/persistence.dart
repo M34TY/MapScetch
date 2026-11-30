@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../state/settings.dart';
 import '../state/state.dart';
 import 'repository.dart';
 
@@ -39,6 +40,11 @@ class PersistenceController with WidgetsBindingObserver {
       _dirty();
     });
     _ref.listen<ToolState>(toolProvider, (prev, next) => _prefsDirty());
+    _ref.listen<AppSettings>(settingsProvider, (prev, next) {
+      try {
+        repo.setKv(_settingsKey, next.toJson());
+      } catch (_) {}
+    });
   }
 
   final Ref _ref;
@@ -52,11 +58,14 @@ class PersistenceController with WidgetsBindingObserver {
   static const _lastProjectKey = 'last_project';
   static const _toolKey = 'tool_prefs_v2'; // v2: stylus-only became the default (old saved default ignored)
   static const _baseKey = 'basemap';
+  static const _settingsKey = 'settings_v1';
 
   // ---- bootstrap / switching ----
 
   /// Loads prefs and the last project (or creates the first one).
   void bootstrap() {
+    final sraw = repo.getKv(_settingsKey);
+    if (sraw != null) _ref.read(settingsProvider.notifier).set(AppSettings.fromJson(sraw));
     final raw = repo.getKv(_toolKey);
     if (raw != null) {
       try {

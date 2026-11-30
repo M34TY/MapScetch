@@ -124,3 +124,12 @@ See executive plan §8. Also: crash reporter choice, code license, trademark/Pla
 - Corrupt DB: `quick_check` on open; bad file moved to `*.corrupt-<ts>` and a fresh DB created (user is told).
 - Projects: list / new / rename / delete (confirm) / open; last project reopens on launch.
 - Not done: undo history is not persisted (cleared on load); in-progress stroke journal (a stroke is lost if the process dies mid-stroke; finished shapes are safe within ≤500 ms).
+
+## 18. Phase 5 — polish (done so far)
+- Settings screen + persistence (`settings_v1`): theme (system/light/dark/**sun** = max-contrast light), units (metric/imperial everywhere: labels, detail card), left-handed layout, large buttons (52 px / 34 px swatches).
+- A11y: semantic labels on colour swatches, selected swatch also shown by a check mark (not colour only), tooltips on all buttons.
+- Offline banner: ≥3 tile errors in 8 s → "Map tiles not loading"; clears 12 s after the last error. Drawing works regardless.
+- Locate-me: toggle; blue dot + accuracy circle; stream only while on (battery); permissions handled with messages.
+- Share screenshot: captures map + drawings + labels (not the toolbar), forces the full attribution text into the image, shares PNG via system share sheet.
+- Manifest: INTERNET (was missing from the main manifest → release builds would show no tiles), network state, fine/coarse location. minSdk 26.
+- Not done: TalkBack pass on a real device, layer reorder, restyle after drawing, GeoJSON export, Play Store checklist items.
