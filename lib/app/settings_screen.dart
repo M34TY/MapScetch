@@ -94,6 +94,12 @@ class SettingsScreen extends ConsumerWidget {
             trailing: const Icon(Icons.open_in_new, size: 18),
             onTap: () => _open(b.attributionUrl),
           ),
+        ListTile(
+          dense: true,
+          title: const Text('Report an error in OpenStreetMap'),
+          trailing: const Icon(Icons.open_in_new, size: 18),
+          onTap: () => _open('https://www.openstreetmap.org/fixthemap'),
+        ),
         const _Header('About'),
         ListTile(
           leading: const Icon(Icons.privacy_tip_outlined),

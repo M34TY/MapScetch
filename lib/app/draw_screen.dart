@@ -45,6 +45,9 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   final _session = DrawSession();
   BaseMap _base = baseMaps.first;
   final _tileClient = OfflineTileClient(http.Client());
+  TileProvider _newTiles() => NetworkTileProvider(
+      httpClient: _tileClient, headers: {'User-Agent': kTileUserAgent});
+  late TileProvider _tiles = _newTiles(), _underTiles = _newTiles();
   double _rotation = 0;
   bool _panelOpen = false;
 
@@ -173,7 +176,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   }
 
   Future<void> _shareScreenshot() async {
-    setState(() => _capturing = true); // shows full attribution text
+    setState(() => _capturing = true); // hides the rotate handle
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
@@ -228,7 +231,12 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
       ref.read(persistenceProvider).setBasemap(picked.id.name);
       _tileErrors.clear();
       _offline.value = false;
-      setState(() => _base = picked);
+      setState(() {
+        _base = picked;
+        // a tile layer disposes its provider when it is replaced
+        _tiles = _newTiles();
+        _underTiles = _newTiles();
+      });
     }
   }
 
@@ -323,16 +331,27 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             },
           ),
           children: [
-            TileLayer(
-              key: ValueKey(_base.id),
-              urlTemplate: _base.urlTemplate,
-              wmsOptions: _base.wms,
-              userAgentPackageName: 'com.m34ty.mapscetch',
-              tileProvider: NetworkTileProvider(httpClient: _tileClient),
-              tileBounds: _base.bounds,
-              maxNativeZoom: _base.maxNativeZoom,
-              maxZoom: 22,
-              errorTileCallback: _onTileError,
+            if (_base.underlayTemplate case final under?)
+              TileLayer(
+                key: ValueKey('${_base.id}-under'),
+                urlTemplate: under,
+                tileProvider: _underTiles,
+                tileBounds: _base.bounds,
+                maxNativeZoom: 19,
+                maxZoom: 22,
+              ),
+            Opacity(
+              opacity: _base.underlayTemplate == null ? 1 : 0.6,
+              child: TileLayer(
+                key: ValueKey(_base.id),
+                urlTemplate: _base.urlTemplate,
+                wmsOptions: _base.wms,
+                tileProvider: _tiles,
+                tileBounds: _base.bounds,
+                maxNativeZoom: _base.maxNativeZoom,
+                maxZoom: 22,
+                errorTileCallback: _onTileError,
+              ),
             ),
             if (_myPos != null) ...[
               CircleLayer(circles: [
@@ -366,23 +385,13 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
               selectedId: project.selectedId,
             ),
             DraftOverlay(draft: _session.draft),
-            if (_capturing)
-              SimpleAttributionWidget(
-                source: Text(_base.attribution, style: const TextStyle(color: Colors.black)),
-                backgroundColor: Colors.white70,
-                alignment: Alignment.bottomRight,
-              )
-            else
-              RichAttributionWidget(
-                alignment: AttributionAlignment.bottomRight,
-                showFlutterMapAttribution: false,
-                attributions: [
-                  TextSourceAttribution(_base.attribution,
-                      onTap: () => launchUrl(Uri.parse(_base.attributionUrl),
-                          mode: LaunchMode.externalApplication)),
-                ],
-              ),
-            const Scalebar(alignment: Alignment.bottomLeft, padding: EdgeInsets.all(14)),
+            Scalebar(
+              alignment: Alignment.bottomLeft,
+              padding: const EdgeInsets.all(14),
+              lineColor: _base.isPhoto ? Colors.white : Colors.black,
+              textStyle: TextStyle(
+                  fontSize: 14, color: _base.isPhoto ? Colors.white : Colors.black),
+            ),
           ],
         ),
         Positioned.fill(
@@ -399,6 +408,25 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
                   controller: _controller, session: _session, feature: project.selected!),
             ),
           ),
+        // Always readable, never behind a toggle (OSM attribution rules).
+        // Above the input layer, otherwise the link could not be tapped.
+        Align(
+          alignment: Alignment.bottomRight,
+          child: SafeArea(
+            child: GestureDetector(
+              onTap: () => launchUrl(Uri.parse(_base.attributionUrl),
+                  mode: LaunchMode.externalApplication),
+              child: Container(
+                constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.6),
+                color: Colors.white70,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                child: Text('© ${_base.attribution}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 12, color: Colors.black)),
+              ),
+            ),
+          ),
+        ),
         MeasureLabels(
           controller: _controller,
           features: project.renderFeatures.whereType<MeasureFeature>().toList(),
@@ -478,7 +506,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
                 ),
               ),
             Positioned(
-              bottom: 8,
+              bottom: wide ? 8 : 48,
               left: 0,
               right: 0,
               child: Center(child: _DraftChips(session: _session, tool: ts.tool)),

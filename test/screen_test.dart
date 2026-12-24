@@ -181,5 +181,7 @@ void main() {
     await t.tap(find.text('Topographic'));
     await t.pump(const Duration(seconds: 1));
     expect(find.byTooltip('Basemap: Topographic'), findsOneWidget);
+    // attribution is visible and on top (its link can be tapped)
+    expect(find.textContaining('OpenTopoMap').hitTestable(), findsOneWidget);
   });
 }

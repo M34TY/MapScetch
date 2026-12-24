@@ -9,7 +9,7 @@ Status: **T** = automated test, **D** = confirmed by the user on the Tab S9+, **
 |---|---|---|
 | 1 | Tablet-first Android app (8.0+); also usable in portrait and on phones | T, O |
 | 2 | OpenStreetMap is the default map | D |
-| 3 | Map choice: aerial, treeless (LiDAR ground + infrared), topographic. No key or payment needed | O |
+| 3 | Map choice: aerial (winter photo, bare trees), LiDAR ground without trees, infrared, topographic. No key or payment needed | layers checked on the live servers, O |
 | 4 | Tools: freehand, line, polygon, circle (true ground radius), box | D |
 | 5 | Box can be rotated: follows the rotated map while drawing, and by a handle afterwards | T, O |
 | 6 | Quick colors (8) and size; size is in map scale, so drawings grow and shrink with zoom | D |
@@ -33,6 +33,7 @@ Status: **T** = automated test, **D** = confirmed by the user on the Tab S9+, **
 | Was | Now | Why |
 |---|---|---|
 | Satellite needs a MapTiler key | Free national aerial photo for NL; worldwide satellite appears only in builds with a key | Free-only decision |
+| OSM attribution behind an info button, default User-Agent | Always visible, app-named | OSM tile policy |
 | Topographic postponed | In 1.0 | Was in the original brief |
 | LiDAR missing | "Terrain without trees" | Chosen by the user, never built |
 | Unfinished line lost when switching tool | Kept | Data loss |

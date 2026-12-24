@@ -17,7 +17,7 @@ class BaseMap {
     this.urlTemplate,
     this.wmsUrl,
     this.wmsLayer = '',
-    this.wmsStyle = '',
+    this.underlayTemplate,
     this.maxNativeZoom = 19,
     this.requiresKey = false,
     this.nlOnly = false,
@@ -29,12 +29,19 @@ class BaseMap {
   /// XYZ / WMTS-REST source, or a WMS source ([wmsUrl]).
   final String? urlTemplate;
   final String? wmsUrl;
-  final String wmsLayer, wmsStyle;
+  final String wmsLayer;
+
+  /// Quiet map under a source that has gaps; the source is then translucent.
+  final String? underlayTemplate;
   final int maxNativeZoom;
   final bool requiresKey;
   final bool nlOnly;
 
   bool get available => !requiresKey || _mapTilerKey.isNotEmpty;
+
+  /// Dark photo background: overlays on the map need light text.
+  bool get isPhoto =>
+      id == BaseMapId.aerialNl || id == BaseMapId.satellite || id == BaseMapId.infrared;
 
   /// Tiles outside these bounds are never requested.
   LatLngBounds? get bounds => nlOnly ? _nl : null;
@@ -46,7 +53,6 @@ class BaseMap {
       : WMSTileLayerOptions(
           baseUrl: wmsUrl!,
           layers: [wmsLayer],
-          styles: [wmsStyle],
           format: 'image/png',
           version: '1.3.0',
         );
@@ -56,7 +62,12 @@ final _nl = LatLngBounds(const LatLng(50.6, 3.1), const LatLng(53.7, 7.4));
 
 const _pdok = 'https://service.pdok.nl';
 
+/// Identifies the app to the tile servers (required by the OSM tile policy).
+const kTileUserAgent = 'MapScetch/1.0 (+https://github.com/M34TY/MapScetch)';
+
 /// All sources are usable without a key or payment, except [satellite].
+/// PDOK layers, zoom limits and formats checked against the live services on
+/// 2026-12-24.
 const _all = <BaseMap>[
   BaseMap(
     id: BaseMapId.osm,
@@ -69,10 +80,11 @@ const _all = <BaseMap>[
   BaseMap(
     id: BaseMapId.aerialNl,
     name: 'Aerial photo',
-    description: 'Netherlands, high resolution',
+    description: 'Netherlands, high resolution, taken in winter: bare trees',
     urlTemplate: '$_pdok/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg',
     attribution: 'Beeldmateriaal Nederland / PDOK (CC BY 4.0)',
     attributionUrl: 'https://www.pdok.nl',
+    maxNativeZoom: 21,
     nlOnly: true,
   ),
   BaseMap(
@@ -88,10 +100,11 @@ const _all = <BaseMap>[
   BaseMap(
     id: BaseMapId.terrain,
     name: 'Terrain without trees',
-    description: 'Netherlands, LiDAR ground height (trees and buildings removed)',
+    description: 'Netherlands, LiDAR ground height; buildings show the plain map',
+    underlayTemplate: '$_pdok/kadaster/brt-achtergrondkaart/wmts/v2_0/grijs/EPSG:3857/{z}/{x}/{y}.png',
     wmsUrl: '$_pdok/rws/ahn/wms/v1_0?',
     wmsLayer: 'dtm_05m',
-    attribution: 'AHN / Rijkswaterstaat, PDOK (CC0)',
+    attribution: 'AHN, Kadaster / PDOK (CC0, CC BY 4.0)',
     attributionUrl: 'https://www.ahn.nl',
     nlOnly: true,
   ),
@@ -102,6 +115,7 @@ const _all = <BaseMap>[
     urlTemplate: '$_pdok/hwh/luchtfotocir/wmts/v1_0/Actueel_orthoHRIR/EPSG:3857/{z}/{x}/{y}.jpeg',
     attribution: 'Beeldmateriaal Nederland / PDOK (CC BY 4.0)',
     attributionUrl: 'https://www.pdok.nl',
+    maxNativeZoom: 21,
     nlOnly: true,
   ),
   BaseMap(
@@ -117,7 +131,7 @@ const _all = <BaseMap>[
     id: BaseMapId.topoNl,
     name: 'Topographic (NL)',
     description: 'Netherlands, Kadaster map',
-    urlTemplate: '$_pdok/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/{z}/{x}/{y}.png',
+    urlTemplate: '$_pdok/kadaster/brt-achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/{z}/{x}/{y}.png',
     attribution: 'Kadaster / PDOK (CC BY 4.0)',
     attributionUrl: 'https://www.pdok.nl',
     nlOnly: true,
