@@ -50,10 +50,18 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
 
   // freehand/circle/box capture
   final _scr = <Offset>[];
+  List<LatLng> _fhPts = [];
   Offset? _anchor;
   Offset? _downPos;
 
-  // select/move
+  /// Tool of the stroke in progress; differs from the toolbar tool while the
+  /// S Pen side button (or an eraser tip) is used as a temporary eraser.
+  ToolKind? _strokeTool;
+
+  // select / move / rotate
+  static const _handleR = 26.0; // touch radius of the rotate handle
+  Offset? _rotCenter; // world px at kRefZoom
+  double _rotStart = 0;
   Feature? _dragF;
   LatLng? _dragStartLL;
 
@@ -167,8 +175,9 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     final navTouches = _ptrs.values.where((p) => p.role == _Role.nav).length;
     final canDraw = ts.tool != ToolKind.pan && _allowed(e.kind, ts.input);
 
+    final tool = _toolFor(e, ts);
     if (canDraw) {
-      final msg = _blocked(ts.tool);
+      final msg = _blocked(tool);
       if (msg != null) {
         widget.onMessage(msg);
         _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.ignored);
@@ -179,6 +188,7 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     if (canDraw && _drawPointer == null && navTouches == 0) {
       _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.draw);
       _drawPointer = e.pointer;
+      _strokeTool = tool;
       _beginDraw(e.localPosition, ts);
       return;
     }
@@ -198,6 +208,17 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     } else {
       _ptrs[e.pointer] = _Ptr(e.kind, e.localPosition, _Role.ignored);
     }
+  }
+
+  /// S Pen side button or eraser tip = eraser for this stroke. An unfinished
+  /// line/polygon is left alone: there the button acts like a normal tap.
+  ToolKind _toolFor(PointerDownEvent e, ToolState ts) {
+    final erase = e.kind == PointerDeviceKind.invertedStylus ||
+        (e.kind == PointerDeviceKind.stylus && e.buttons & kPrimaryStylusButton != 0);
+    if (!erase || ts.tool == ToolKind.erase || widget.session.pending.value.isNotEmpty) {
+      return ts.tool;
+    }
+    return ToolKind.erasePart;
   }
 
   void _onMove(PointerMoveEvent e) {
@@ -226,6 +247,8 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       } else {
         _endDraw(e.localPosition);
       }
+      _strokeTool = null;
+      if (!_isStylus(p.kind)) widget.session.eraser.value = null; // no hover to move it
     } else if (p.role == _Role.nav) {
       _resetNav();
     }
@@ -318,12 +341,13 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
 
   void _beginDraw(Offset pos, ToolState ts) {
     _downPos = pos;
-    switch (ts.tool) {
+    switch (_strokeTool ?? ts.tool) {
       case ToolKind.freehand:
         _scr
           ..clear()
           ..add(pos);
-        widget.session.setDraft(_fh([_ll(pos)], _style(ts)));
+        _fhPts = [_ll(pos)];
+        widget.session.setDraft(_fh(_fhPts, _style(ts)));
       case ToolKind.circle:
       case ToolKind.box:
         _anchor = pos;
@@ -333,6 +357,14 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
       case ToolKind.measureArea:
         _rubber(pos, ts);
       case ToolKind.select:
+        final sel = ref.read(projectProvider.notifier).editable;
+        final h = sel == null ? null : rotateHandle(_cam, sel);
+        if (sel != null && h != null && (h.$2 - pos).distance <= _handleR) {
+          _dragF = sel;
+          _rotCenter = sel.refBounds.center;
+          _rotStart = _angleFrom(_rotCenter!, pos);
+          return;
+        }
         final f = _hit(pos);
         ref.read(projectProvider.notifier).select(f?.id);
         _dragF = f;
@@ -423,10 +455,11 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
 
   void _updateDraw(Offset pos) {
     final ts = ref.read(toolProvider);
-    switch (ts.tool) {
+    switch (_strokeTool ?? ts.tool) {
       case ToolKind.freehand:
         _scr.add(pos);
-        widget.session.setDraft(_fh([for (final o in _scr) _ll(o)], _style(ts)));
+        _fhPts.add(_ll(pos));
+        widget.session.setDraft(_fh(_fhPts, _style(ts)));
       case ToolKind.circle:
         final a = _anchor;
         if (a == null) return;
@@ -446,6 +479,12 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         _rubber(pos, ts);
       case ToolKind.select:
         final f = _dragF, start = _dragStartLL;
+        final rc = _rotCenter;
+        if (f != null && rc != null) {
+          widget.session.hidden.value = f.id;
+          widget.session.setDraft(f.rotated(_angleFrom(rc, pos) - _rotStart, rc));
+          return;
+        }
         if (f == null || start == null) return;
         if (_downPos == null || (pos - _downPos!).distance < 6) return;
         final a = mercatorProject(start.latitude, start.longitude, kRefZoom);
@@ -461,6 +500,13 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         break;
     }
   }
+
+  Offset _ref(Offset screen) {
+    final ll = _ll(screen);
+    return mercatorProject(ll.latitude, ll.longitude, kRefZoom);
+  }
+
+  double _angleFrom(Offset center, Offset screen) => (_ref(screen) - center).direction;
 
   List<LatLng> _boxCorners(Offset a, Offset b) => [
         _ll(a),
@@ -482,11 +528,11 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     final ts = ref.read(toolProvider);
     final style = _style(ts);
     final moved = _downPos == null ? 0.0 : (pos - _downPos!).distance;
-    switch (ts.tool) {
+    switch (_strokeTool ?? ts.tool) {
       case ToolKind.freehand:
-        if (_scr.length >= 2 && moved >= 0 && _extent(_scr) >= 3) {
+        if (_scr.length >= 2 && _extent(_scr) >= 3) {
           final keep = douglasPeuckerIndices(_scr, 0.8);
-          final pts = [for (final i in keep) _ll(_scr[i])];
+          final pts = [for (final i in keep) _fhPts[i]];
           _commit(FreehandFeature(
               id: newFeatureId(), layerId: _layerId, style: style, points: pts));
         }
@@ -514,10 +560,12 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
         _addVertex(pos, ts);
       case ToolKind.select:
         final f = _dragF, d = widget.session.draft.value;
-        if (f != null && d != null && moved >= 6) {
+        if (f != null && d != null && (moved >= 6 || _rotCenter != null)) {
           ref.read(projectProvider.notifier).move(f, d);
         }
         _dragF = null;
+        _dragStartLL = null;
+        _rotCenter = null;
         widget.session.setDraft(null);
         widget.session.hidden.value = null;
       case ToolKind.erasePart:
@@ -562,25 +610,36 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
     _anchor = null;
     _scr.clear();
     _dragF = null;
-    if (ts.tool == ToolKind.erasePart) {
+    _dragStartLL = null;
+    _rotCenter = null;
+    final tool = _strokeTool ?? ts.tool;
+    if (tool == ToolKind.erasePart) {
       ref.read(projectProvider.notifier).eraseEnd();
       _lastErase = null;
+      widget.session.eraser.value = null;
     }
     widget.session.hidden.value = null;
-    if (!isVertexTool(ts.tool)) {
+    if (!isVertexTool(tool)) {
       widget.session.setDraft(null);
     }
   }
 
   void _commit(Feature f) => ref.read(projectProvider.notifier).add(f);
 
-  /// Called by the Done chip / double-tap.
-  void finish() {
+  /// Called by the Done chip / double-tap, and with the previous [tool] when
+  /// the user switches tools so a nearly finished shape is kept, not lost.
+  void finish([ToolKind? tool]) {
     final ts = ref.read(toolProvider);
+    final t = tool ?? ts.tool;
     final pts = widget.session.pending.value;
     final style = _style(ts);
-    if (isVertexTool(ts.tool) && pts.length >= minVertices(ts.tool)) {
-      _commit(buildVertexFeature(ts.tool,
+    if (isVertexTool(t) && pts.length >= minVertices(t)) {
+      final msg = _blocked(t);
+      if (msg != null) {
+        widget.onMessage(msg);
+        return;
+      }
+      _commit(buildVertexFeature(t,
           id: newFeatureId(), layerId: _layerId, style: style, points: pts));
     }
     widget.session.cancel();
@@ -614,6 +673,20 @@ class _MapInputLayerState extends ConsumerState<MapInputLayer> {
   }
 }
 
+
+/// Rotate handle of [f]: (screen centre, screen handle position). Null for
+/// shapes where rotation has no effect.
+(Offset, Offset)? rotateHandle(MapCamera cam, Feature f) {
+  if (f is CircleFeature || f.refPts.length < 2) return null;
+  final c = cam.latLngToScreenOffset(mercatorUnproject(f.refBounds.center, kRefZoom));
+  var top = double.infinity;
+  for (final p in f.ring) {
+    top = min(top, cam.latLngToScreenOffset(p).dy);
+  }
+  // stay reachable when the shape is larger than the screen
+  final y = min(max(top - 40, 90.0), c.dy - 40);
+  return (c, Offset(c.dx, y));
+}
 
 class _RingPainter extends CustomPainter {
   _RingPainter(this.ring);

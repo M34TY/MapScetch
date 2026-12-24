@@ -11,7 +11,7 @@ class _Stroke {
   final widths = <double>[];
 }
 
-/// Phase 0 input spike: shows what Flutter reports for S Pen / finger / palm.
+/// Diagnostics: shows what Flutter reports for S Pen / finger / palm.
 class InputTestScreen extends StatefulWidget {
   const InputTestScreen({super.key});
 
@@ -124,7 +124,7 @@ class _InputTestScreenState extends State<InputTestScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('S Pen input test'),
+        title: const Text('Pen test'),
         actions: [
           TextButton(
             onPressed: () => setState(() {

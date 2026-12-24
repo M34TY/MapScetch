@@ -1,8 +1,10 @@
+import 'dart:math';
 import 'dart:ui';
 
 import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../geo/circle.dart';
+import '../geo/geodesy.dart';
 import '../geo/mercator.dart';
 
 enum ToolKind {
@@ -27,10 +29,11 @@ class StyleSpec {
   final double widthRef;
 }
 
-LatLng _shift(LatLng p, Offset dRef) {
-  final o = mercatorProject(p.latitude, p.longitude, kRefZoom) + dRef;
-  return mercatorUnproject(o, kRefZoom);
-}
+/// Point transform in world px at [kRefZoom].
+typedef RefMap = Offset Function(Offset);
+
+LatLng _map(LatLng p, RefMap m) =>
+    mercatorUnproject(m(mercatorProject(p.latitude, p.longitude, kRefZoom)), kRefZoom);
 
 /// Immutable drawn feature. Geometry is WGS84; [refPath] is cached world-px.
 sealed class Feature {
@@ -42,8 +45,22 @@ sealed class Feature {
   bool get closed => false;
   List<LatLng> get ring;
 
+  /// Copy with every defining point passed through [map] and/or a new [style].
+  Feature transformed({RefMap? map, StyleSpec? style});
+
   /// Same feature moved by [dRef] world px at [kRefZoom].
-  Feature translated(Offset dRef);
+  Feature translated(Offset dRef) => transformed(map: (o) => o + dRef);
+
+  /// Same feature rotated by [angle] rad (clockwise on screen) about [c].
+  Feature rotated(double angle, Offset c) {
+    final co = cos(angle), si = sin(angle);
+    return transformed(map: (o) {
+      final d = o - c;
+      return Offset(c.dx + d.dx * co - d.dy * si, c.dy + d.dx * si + d.dy * co);
+    });
+  }
+
+  Feature withStyle(StyleSpec s) => transformed(style: s);
 
   late final List<Offset> refPts = [
     for (final p in ring) mercatorProject(p.latitude, p.longitude, kRefZoom)
@@ -92,8 +109,9 @@ class FreehandFeature extends Feature {
   @override
   List<LatLng> get ring => points;
   @override
-  Feature translated(Offset d) => FreehandFeature(
-      id: id, layerId: layerId, style: style, points: [for (final p in points) _shift(p, d)]);
+  Feature transformed({RefMap? map, StyleSpec? style}) => FreehandFeature(
+      id: id, layerId: layerId, style: style ?? this.style, 
+      points: map == null ? points : [for (final p in points) _map(p, map)]);
 }
 
 class LineFeature extends Feature {
@@ -102,8 +120,9 @@ class LineFeature extends Feature {
   @override
   List<LatLng> get ring => points;
   @override
-  Feature translated(Offset d) => LineFeature(
-      id: id, layerId: layerId, style: style, points: [for (final p in points) _shift(p, d)]);
+  Feature transformed({RefMap? map, StyleSpec? style}) => LineFeature(
+      id: id, layerId: layerId, style: style ?? this.style, 
+      points: map == null ? points : [for (final p in points) _map(p, map)]);
 }
 
 class PolygonFeature extends Feature {
@@ -114,8 +133,9 @@ class PolygonFeature extends Feature {
   @override
   List<LatLng> get ring => points;
   @override
-  Feature translated(Offset d) => PolygonFeature(
-      id: id, layerId: layerId, style: style, points: [for (final p in points) _shift(p, d)]);
+  Feature transformed({RefMap? map, StyleSpec? style}) => PolygonFeature(
+      id: id, layerId: layerId, style: style ?? this.style, 
+      points: map == null ? points : [for (final p in points) _map(p, map)]);
 }
 
 class CircleFeature extends Feature {
@@ -127,8 +147,9 @@ class CircleFeature extends Feature {
   @override
   late final List<LatLng> ring = circleRing(center, radiusM);
   @override
-  Feature translated(Offset d) => CircleFeature(
-      id: id, layerId: layerId, style: style, center: _shift(center, d), radiusM: radiusM);
+  Feature transformed({RefMap? map, StyleSpec? style}) => CircleFeature(
+      id: id, layerId: layerId, style: style ?? this.style, 
+      center: map == null ? center : _map(center, map), radiusM: radiusM);
 }
 
 /// Rotatable box: 4 corners stored explicitly (see tech plan §3).
@@ -140,11 +161,16 @@ class BoxFeature extends Feature {
   @override
   List<LatLng> get ring => corners;
   @override
-  Feature translated(Offset d) => BoxFeature(
-      id: id, layerId: layerId, style: style, corners: [for (final p in corners) _shift(p, d)]);
+  Feature transformed({RefMap? map, StyleSpec? style}) => BoxFeature(
+      id: id, layerId: layerId, style: style ?? this.style, 
+      corners: map == null ? corners : [for (final p in corners) _map(p, map)]);
 }
 
-String newFeatureId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+int _idSeq = 0;
+
+/// Unique within the process even for ids made in the same microsecond.
+String newFeatureId() =>
+    '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${(_idSeq++).toRadixString(36)}';
 
 
 /// Measurement (distance or area). Same geometry as line/polygon; labels are
@@ -153,14 +179,22 @@ class MeasureFeature extends Feature {
   MeasureFeature({required super.id, required super.layerId, required super.style, required this.points, required this.area});
   final List<LatLng> points;
   final bool area;
+
+  /// Cached geodesic values (labels are recomputed every frame).
+  late final List<double> segments = [
+    for (var i = 0; i < (area ? points.length : points.length - 1); i++)
+      geodesicDistance(points[i], points[(i + 1) % points.length])
+  ];
+  late final double length = segments.fold(0.0, (a, b) => a + b);
+  late final double areaM2 = area ? polygonArea(points) : 0;
   @override
   bool get closed => area;
   @override
   List<LatLng> get ring => points;
   @override
-  Feature translated(Offset d) => MeasureFeature(
-      id: id, layerId: layerId, style: style, area: area,
-      points: [for (final p in points) _shift(p, d)]);
+  Feature transformed({RefMap? map, StyleSpec? style}) => MeasureFeature(
+      id: id, layerId: layerId, style: style ?? this.style, area: area,
+      points: map == null ? points : [for (final p in points) _map(p, map)]);
 }
 
 Feature buildVertexFeature(ToolKind t,

@@ -1,6 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, pow;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -11,13 +12,17 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:url_launcher/url_launcher.dart';
 
+import '../data/geojson.dart';
 import '../data/persistence.dart';
 import '../domain/feature.dart';
 import '../input/draw_session.dart';
 import '../input/map_input_layer.dart';
 import '../map/basemap.dart';
+import '../map/offline_tile_client.dart';
 import '../render/drawing_overlay.dart';
 import '../render/measure_labels.dart';
 import '../state/settings.dart';
@@ -39,6 +44,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   final _controller = MapController();
   final _session = DrawSession();
   BaseMap _base = baseMaps.first;
+  final _tileClient = OfflineTileClient(http.Client());
   double _rotation = 0;
   bool _panelOpen = false;
 
@@ -59,10 +65,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
   @override
   void initState() {
     super.initState();
-    final saved = ref.read(persistenceProvider).savedBasemap;
-    for (final b in baseMaps) {
-      if (b.id.name == saved && b.available) _base = b;
-    }
+    _base = baseMapByName(ref.read(persistenceProvider).savedBasemap);
     if (widget.dbRecovered) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -78,6 +81,8 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
     _offlineClear?.cancel();
     _offline.dispose();
     _session.dispose();
+    _tileClient.close();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -116,11 +121,13 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
       return;
     }
     if (!await Geolocator.isLocationServiceEnabled()) {
+      if (!mounted) return;
       _toast('Turn on location services first');
       return;
     }
     var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+    if (!mounted) return;
     if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
       _toast('Location permission denied (enable it in Android settings)');
       return;
@@ -140,53 +147,107 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         final cam = _controller.camera;
         _controller.moveAndRotate(ll, max(cam.zoom, 18), cam.rotation);
       }
-    }, onError: (Object e) => _toast('Location unavailable'));
+    }, onError: (Object e) {
+      if (!mounted) return;
+      _posSub?.cancel();
+      setState(() {
+        _posSub = null;
+        _myPos = null;
+      });
+      _toast('Location unavailable');
+    });
     setState(() => _posSub = sub);
     _toast('Locating… tap again to stop');
+  }
+
+  /// Writes [bytes] to a temp file and opens the share sheet.
+  Future<void> _shareFile(String ext, String mime, List<int> bytes) async {
+    final dir = Directory('${(await getTemporaryDirectory()).path}/export');
+    if (dir.existsSync()) dir.deleteSync(recursive: true); // previous exports
+    dir.createSync(recursive: true);
+    final name = ref.read(projectProvider).projectName;
+    final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9 _-]'), '').trim().replaceAll(' ', '_');
+    final f = File('${dir.path}/${safe.isEmpty ? 'mapscetch' : safe}.$ext');
+    await f.writeAsBytes(bytes, flush: true);
+    await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: mime)], subject: name));
   }
 
   Future<void> _shareScreenshot() async {
     setState(() => _capturing = true); // shows full attribution text
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
     try {
       final b = _shotKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
-      final img = await b.toImage(pixelRatio: 2);
+      final img = await b.toImage(pixelRatio: MediaQuery.devicePixelRatioOf(context).clamp(1, 3));
       final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
-      final dir = await getTemporaryDirectory();
-      final f = File('${dir.path}/mapscetch_${DateTime.now().millisecondsSinceEpoch}.png');
-      await f.writeAsBytes(bytes!.buffer.asUint8List());
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile(f.path)],
-        text: ref.read(projectProvider).projectName,
-      ));
+      img.dispose();
+      await _shareFile('png', 'image/png', bytes!.buffer.asUint8List());
     } catch (e) {
-      _toast('Could not create screenshot');
+      if (mounted) _toast('Could not create screenshot');
     } finally {
       if (mounted) setState(() => _capturing = false);
     }
   }
 
+  Future<void> _shareGeoJson() async {
+    final p = ref.read(projectProvider);
+    if (p.features.isEmpty) {
+      _toast('Nothing drawn yet');
+      return;
+    }
+    try {
+      await _shareFile('geojson', 'application/geo+json', utf8.encode(projectToGeoJson(p)));
+    } catch (e) {
+      if (mounted) _toast('Could not export');
+    }
+  }
+
   Future<void> _pickBase() async {
+    final here = _controller.camera.center;
     final picked = await showModalBottomSheet<BaseMap>(
       context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
       builder: (c) => SafeArea(
         child: ListView(shrinkWrap: true, children: [
           for (final b in baseMaps)
             ListTile(
-              enabled: b.available,
+              enabled: b.covers(here),
               selected: b.id == _base.id,
+              leading: Icon(_baseIcons[b.id]),
+              trailing: b.id == _base.id ? const Icon(Icons.check) : null,
               title: Text(b.name),
-              subtitle: Text(!b.available ? 'Needs MAPTILER_KEY' : (b.regionNote ?? b.attribution)),
+              subtitle: Text(b.covers(here) ? b.description : '${b.description} (not available here)'),
               onTap: () => Navigator.pop(c, b),
             ),
         ]),
       ),
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       ref.read(persistenceProvider).setBasemap(picked.id.name);
+      _tileErrors.clear();
+      _offline.value = false;
       setState(() => _base = picked);
     }
+  }
+
+  double get _scale => pow(2, _controller.camera.zoom - kRefZoom).toDouble();
+
+  /// Colour/size buttons set the pen and, with a drawing selected, restyle it.
+  void _setColor(int c) {
+    ref.read(toolProvider.notifier).setColor(c);
+    ref.read(projectProvider.notifier).restyleSelected(color: c);
+  }
+
+  void _setSize(double px) {
+    ref.read(toolProvider.notifier).setSize(px);
+    ref.read(projectProvider.notifier).restyleSelected(widthRef: px / _scale);
+  }
+
+  void _openProjects() {
+    _session.onFinish?.call(); // keep a finished-enough line/polygon
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ProjectsScreen()));
   }
 
   @override
@@ -207,7 +268,8 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         _controller.moveAndRotate(LatLng(c.lat, c.lon), c.zoom, c.rotation);
       }
     });
-    ref.listen(toolProvider.select((s) => s.tool), (_, t) {
+    ref.listen(toolProvider.select((s) => s.tool), (prev, t) {
+      if (_session.pending.value.isNotEmpty) _session.onFinish?.call(prev);
       _session.cancel();
       if (t != ToolKind.select) ref.read(projectProvider.notifier).select(null);
     });
@@ -221,17 +283,24 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
           onLocate: _toggleLocate,
           locating: _posSub != null,
           onShare: _shareScreenshot,
+          onExport: _shareGeoJson,
           onSettings: () => Navigator.of(context)
               .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
           layer: project.activeLayer,
           onPanel: () => setState(() => _panelOpen = !_panelOpen),
           projectName: project.projectName,
           status: ref.read(persistenceProvider).status,
-          onProjects: () => Navigator.of(context)
-              .push(MaterialPageRoute<void>(builder: (_) => const ProjectsScreen())),
+          onProjects: _openProjects,
         );
+    final toolbar = _Toolbar(ts: ts, project: project, onColor: _setColor, onSize: _setSize);
+    final wide = MediaQuery.sizeOf(context).width >= (st.largeButtons ? 1500 : 1000);
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_panelOpen,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) setState(() => _panelOpen = false);
+      },
+      child: Scaffold(
       body: Stack(children: [
         RepaintBoundary(
           key: _shotKey,
@@ -257,10 +326,12 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             TileLayer(
               key: ValueKey(_base.id),
               urlTemplate: _base.urlTemplate,
+              wmsOptions: _base.wms,
               userAgentPackageName: 'com.m34ty.mapscetch',
+              tileProvider: NetworkTileProvider(httpClient: _tileClient),
+              tileBounds: _base.bounds,
               maxNativeZoom: _base.maxNativeZoom,
               maxZoom: 22,
-              tileDimension: _base.tileSize.toInt(),
               errorTileCallback: _onTileError,
             ),
             if (_myPos != null) ...[
@@ -297,15 +368,21 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             DraftOverlay(draft: _session.draft),
             if (_capturing)
               SimpleAttributionWidget(
-                source: Text(_base.attribution),
+                source: Text(_base.attribution, style: const TextStyle(color: Colors.black)),
+                backgroundColor: Colors.white70,
                 alignment: Alignment.bottomRight,
               )
             else
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomRight,
-                attributions: [TextSourceAttribution(_base.attribution)],
+                showFlutterMapAttribution: false,
+                attributions: [
+                  TextSourceAttribution(_base.attribution,
+                      onTap: () => launchUrl(Uri.parse(_base.attributionUrl),
+                          mode: LaunchMode.externalApplication)),
+                ],
               ),
-            const Scalebar(alignment: Alignment.bottomCenter),
+            const Scalebar(alignment: Alignment.bottomLeft, padding: EdgeInsets.all(14)),
           ],
         ),
         Positioned.fill(
@@ -315,6 +392,13 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             onMessage: _toast,
           ),
         ),
+        if (ts.tool == ToolKind.select && project.selected != null && !_capturing)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: _RotateHandle(
+                  controller: _controller, session: _session, feature: project.selected!),
+            ),
+          ),
         MeasureLabels(
           controller: _controller,
           features: project.renderFeatures.whereType<MeasureFeature>().toList(),
@@ -326,20 +410,39 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
         ),
         SafeArea(
           child: Stack(children: [
-            Positioned(top: 6, left: 6, right: 6, child: Row(children: [
-              if (left) topRight(),
-              if (left) const SizedBox(width: 8),
-              Flexible(
-                child: Align(
-                  alignment: left ? Alignment.centerRight : Alignment.centerLeft,
-                  child: _Toolbar(ts: ts, project: project),
-                ),
-              ),
-              if (!left) const SizedBox(width: 8),
-              if (!left) topRight(),
-            ])),
             Positioned(
-              top: _kBtn + 22,
+              top: 6,
+              left: 6,
+              right: 6,
+              child: wide
+                  ? Row(children: [
+                      if (left) ...[topRight(), const SizedBox(width: 8)],
+                      Expanded(
+                        child: Align(
+                          alignment: left ? Alignment.centerRight : Alignment.centerLeft,
+                          child: toolbar,
+                        ),
+                      ),
+                      if (!left) ...[const SizedBox(width: 8), topRight()],
+                    ])
+                  : Column(
+                      crossAxisAlignment: left ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                      children: [
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          reverse: !left,
+                          child: topRight(),
+                        ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: left ? Alignment.centerRight : Alignment.centerLeft,
+                          child: toolbar,
+                        ),
+                      ],
+                    ),
+            ),
+            Positioned(
+              top: (_kBtn + 14) * (wide ? 1 : 2) + 8,
               left: 0,
               right: 0,
               child: Center(
@@ -361,7 +464,7 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
             ),
             if (_panelOpen)
               Positioned(
-                top: _kBtn + 14,
+                top: (_kBtn + 14) * (wide ? 1 : 2) + (wide ? 0 : 6),
                 right: left ? null : 6,
                 left: left ? 6 : null,
                 bottom: 70,
@@ -383,10 +486,20 @@ class _DrawScreenState extends ConsumerState<DrawScreen> {
           ]),
         ),
       ]),
+      ),
     );
   }
-
 }
+
+const _baseIcons = <BaseMapId, IconData>{
+  BaseMapId.osm: Icons.map_outlined,
+  BaseMapId.aerialNl: Icons.photo_camera_outlined,
+  BaseMapId.satellite: Icons.satellite_alt,
+  BaseMapId.terrain: Icons.terrain,
+  BaseMapId.infrared: Icons.forest_outlined,
+  BaseMapId.topo: Icons.landscape_outlined,
+  BaseMapId.topoNl: Icons.landscape_outlined,
+};
 
 const _toolIcons = <ToolKind, (IconData, String)>{
   ToolKind.pan: (Icons.pan_tool_alt, 'Pan'),
@@ -410,7 +523,14 @@ double _kIcon = 22;
 const _paletteNames = ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Black', 'White'];
 
 class _Toolbar extends ConsumerWidget {
-  const _Toolbar({required this.ts, required this.project});
+  const _Toolbar({
+    required this.ts,
+    required this.project,
+    required this.onColor,
+    required this.onSize,
+  });
+  final void Function(int) onColor;
+  final void Function(double) onSize;
   final ToolState ts;
   final ProjectState project;
 
@@ -421,7 +541,8 @@ class _Toolbar extends ConsumerWidget {
     const vDiv = SizedBox(height: 28, child: VerticalDivider(width: 12, thickness: 1));
     return Card(
       margin: EdgeInsets.zero,
-      child: SingleChildScrollView(
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+       Flexible(child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -439,7 +560,8 @@ class _Toolbar extends ConsumerWidget {
               selected: ts.color == kPalette[i],
               label: 'Color ${_paletteNames[i]}',
               child: GestureDetector(
-                onTap: () => n.setColor(kPalette[i]),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onColor(kPalette[i]),
                 child: Container(
                   width: _kSwatch,
                   height: _kSwatch,
@@ -464,9 +586,12 @@ class _Toolbar extends ConsumerWidget {
                 ),
               ),
             ),
-          vDiv,
-          _SizeButton(ts: ts),
-          vDiv,
+        ]),
+       )),
+       // always visible, also when the tools scroll
+       vDiv,
+       _SizeButton(ts: ts, onSize: onSize),
+       vDiv,
           IconButton(
             visualDensity: VisualDensity.compact,
             constraints: BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
@@ -490,12 +615,12 @@ class _Toolbar extends ConsumerWidget {
               constraints: BoxConstraints.tightFor(width: _kBtn, height: _kBtn),
               padding: EdgeInsets.zero,
               onPressed: () => pn.remove(project.selected!.id),
-              icon: const Icon(Icons.delete_outline, size: 22, color: Colors.red),
+              icon: Icon(Icons.delete_outline, size: _kIcon, color: Colors.red),
               tooltip: 'Delete selected',
             ),
           ],
-        ]),
-      ),
+       const SizedBox(width: 4),
+      ]),
     );
   }
 }
@@ -528,16 +653,21 @@ class _ToolButton extends StatelessWidget {
 }
 
 class _SizeButton extends ConsumerWidget {
-  const _SizeButton({required this.ts});
+  const _SizeButton({required this.ts, required this.onSize});
+  final void Function(double) onSize;
   final ToolState ts;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final n = ref.read(toolProvider.notifier);
-    return GestureDetector(
+    return Semantics(
+      button: true,
+      label: 'Size ${ts.sizePx.toInt()}. Long press for presets',
+      excludeSemantics: true,
+      child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () => showModalBottomSheet<void>(
         context: context,
-        builder: (_) => _SizeSheet(),
+        builder: (_) => _SizeSheet(onSize: onSize),
       ),
       onLongPress: () async {
         final box = context.findRenderObject() as RenderBox;
@@ -550,7 +680,7 @@ class _SizeButton extends ConsumerWidget {
               PopupMenuItem(value: p.$2, child: Text('${p.$1}  (${p.$2.toInt()} px)')),
           ],
         );
-        if (v != null) n.setSize(v);
+        if (v != null) onSize(v);
       },
       child: Container(
         width: _kBtn + 8,
@@ -567,11 +697,15 @@ class _SizeButton extends ConsumerWidget {
           Text('${ts.sizePx.toInt()}', style: const TextStyle(fontSize: 11)),
         ]),
       ),
+      ),
     );
   }
 }
 
 class _SizeSheet extends ConsumerWidget {
+  const _SizeSheet({required this.onSize});
+  final void Function(double) onSize;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ts = ref.watch(toolProvider);
@@ -582,17 +716,17 @@ class _SizeSheet extends ConsumerWidget {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text('Size at current zoom: ${ts.sizePx.toStringAsFixed(0)} px',
               style: Theme.of(context).textTheme.titleMedium),
-          Slider(value: ts.sizePx.clamp(1, 64), min: 1, max: 64, onChanged: n.setSize),
+          Slider(value: ts.sizePx.clamp(1, 64), min: 1, max: 64, onChanged: n.setSize, onChangeEnd: onSize),
           Wrap(spacing: 8, children: [
             for (final p in kSizePresets)
               ChoiceChip(
                 label: Text('${p.$1} ${p.$2.toInt()}'),
                 selected: ts.sizePx == p.$2,
-                onSelected: (_) => n.setSize(p.$2),
+                onSelected: (_) => onSize(p.$2),
               ),
           ]),
           const SizedBox(height: 8),
-          const Text('Lines scale with the map when you zoom (min 1 px, max 64 px on screen).',
+          const Text('Drawings stick to the map: they grow and shrink when you zoom.',
               style: TextStyle(fontSize: 12)),
         ]),
       ),
@@ -605,14 +739,14 @@ class _TopRight extends ConsumerWidget {
     required this.ts, required this.base, required this.rotation,
     required this.onBase, required this.onNorth,
     required this.onLocate, required this.locating,
-    required this.onShare, required this.onSettings,
+    required this.onShare, required this.onExport, required this.onSettings,
     required this.layer, required this.onPanel,
     required this.projectName, required this.onProjects, required this.status,
   });
   final ToolState ts;
   final BaseMap base;
   final double rotation;
-  final VoidCallback onBase, onNorth, onLocate, onShare, onSettings, onPanel, onProjects;
+  final VoidCallback onBase, onNorth, onLocate, onShare, onExport, onSettings, onPanel, onProjects;
   final bool locating;
   final Layer layer;
   final String projectName;
@@ -645,7 +779,7 @@ class _TopRight extends ConsumerWidget {
       if (rotation != 0) ...[btn(Icons.explore, 'North (reset rotation)', onNorth), gap],
       btn(icon, '$label (tap to change)', () => n.setInput(next)),
       gap,
-      btn(Icons.layers, 'Basemap: ${base.name}', onBase),
+      btn(Icons.map_outlined, 'Basemap: ${base.name}', onBase),
       gap,
       btn(Icons.my_location, locating ? 'Stop locating' : 'Show my location', onLocate, on: locating),
       gap,
@@ -659,7 +793,7 @@ class _TopRight extends ConsumerWidget {
           },
           child: Icon(
             switch (st) {
-              SaveStatus.saved => Icons.cloud_done_outlined,
+              SaveStatus.saved => Icons.check_circle_outline,
               SaveStatus.pending => Icons.sync,
               SaveStatus.error => Icons.error,
             },
@@ -674,9 +808,14 @@ class _TopRight extends ConsumerWidget {
       PopupMenuButton<String>(
         tooltip: 'More',
         icon: Icon(Icons.more_vert, size: _kIcon),
-        onSelected: (v) => v == 'share' ? onShare() : onSettings(),
+        onSelected: (v) => switch (v) {
+          'share' => onShare(),
+          'export' => onExport(),
+          _ => onSettings(),
+        },
         itemBuilder: (_) => const [
           PopupMenuItem(value: 'share', child: ListTile(leading: Icon(Icons.ios_share), title: Text('Share screenshot'))),
+          PopupMenuItem(value: 'export', child: ListTile(leading: Icon(Icons.data_object), title: Text('Export GeoJSON'))),
           PopupMenuItem(value: 'settings', child: ListTile(leading: Icon(Icons.settings), title: Text('Settings'))),
         ],
       ),
@@ -687,7 +826,10 @@ class _TopRight extends ConsumerWidget {
           layer.locked ? Icons.lock : (layer.visible ? Icons.layers_outlined : Icons.visibility_off),
           size: 16,
         ),
-        label: Text(layer.name),
+        label: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 110),
+          child: Text(layer.name, overflow: TextOverflow.ellipsis),
+        ),
         onPressed: onPanel,
       ),
       gap,
@@ -789,7 +931,7 @@ class _LayerPanel extends ConsumerWidget {
     return Card(
       margin: EdgeInsets.zero,
       child: SizedBox(
-        width: 280,
+        width: 320,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 4, 0),
@@ -802,14 +944,19 @@ class _LayerPanel extends ConsumerWidget {
           ),
           const Divider(height: 1),
           Flexible(
-            child: ListView(
+            child: ReorderableListView(
               shrinkWrap: true,
+              buildDefaultDragHandles: false,
+              // list shows the top layer first; state stores bottom first
+              onReorderItem: (from, to) =>
+                  n.reorderLayer(layers.length - 1 - from, layers.length - 1 - to),
               children: [
-                for (final l in layers)
-                  Container(
+                for (final (i, l) in layers.indexed)
+                  Material(
+                    key: ValueKey(l.id),
                     color: l.id == project.activeLayerId
                         ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.6)
-                        : null,
+                        : Colors.transparent,
                     child: ListTile(
                       dense: true,
                       contentPadding: const EdgeInsets.only(left: 4, right: 0),
@@ -829,6 +976,15 @@ class _LayerPanel extends ConsumerWidget {
                       subtitle: Text('${project.countIn(l.id)} items'
                           '${l.id == project.activeLayerId ? ' · active' : ''}'),
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (layers.length > 1)
+                          ReorderableDragStartListener(
+                            index: i,
+                            child: Tooltip(
+                              message: 'Drag to reorder',
+                              child: SizedBox(
+                                  width: 32, height: 40, child: const Icon(Icons.drag_handle)),
+                            ),
+                          ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           icon: Icon(l.locked ? Icons.lock : Icons.lock_open),
@@ -855,4 +1011,41 @@ class _LayerPanel extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Round handle above the selected drawing; dragging it is handled by
+/// MapInputLayer (same geometry via [rotateHandle]).
+class _RotateHandle extends StatelessWidget {
+  const _RotateHandle({required this.controller, required this.session, required this.feature});
+  final MapController controller;
+  final DrawSession session;
+  final Feature feature;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<MapEvent>(
+        stream: controller.mapEventStream,
+        builder: (context, _) => ValueListenableBuilder<String?>(
+          valueListenable: session.hidden,
+          builder: (context, moving, child) {
+            final h = moving != null ? null : rotateHandle(controller.camera, feature);
+            if (h == null) return const SizedBox.shrink();
+            return Stack(children: [
+              Positioned(
+                left: h.$2.dx - 18,
+                top: h.$2.dy - 18,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xFF00897B), width: 2),
+                  ),
+                  child: const Icon(Icons.rotate_right, size: 22, color: Color(0xFF00695C)),
+                ),
+              ),
+            ]);
+          },
+        ),
+      );
 }

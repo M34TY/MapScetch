@@ -21,7 +21,7 @@ class DrawSession {
   final eraser = ValueNotifier<(Offset, double)?>(null);
 
   /// Wired by the input layer so UI chips can trigger them.
-  VoidCallback? onFinish;
+  void Function([ToolKind?])? onFinish;
   VoidCallback? onBackVertex;
 
   void setDraft(Feature? f) => draft.value = f;

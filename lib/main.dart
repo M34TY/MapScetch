@@ -10,6 +10,28 @@ import 'state/settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await _start();
+  } catch (e) {
+    // e.g. disk full: say so instead of a blank screen
+    runApp(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Text(
+              'MapScetch could not open its storage.\n'
+              'Free some space on the device and start the app again.\n\n$e',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ),
+    ));
+  }
+}
+
+Future<void> _start() async {
   final dir = await getApplicationSupportDirectory();
   final opened = openDatabaseSafe(p.join(dir.path, 'mapscetch.db'));
   final repo = SqliteRepository(opened.db);

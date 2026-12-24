@@ -316,6 +316,23 @@ class ProjectNotifier extends Notifier<ProjectState> {
 
   void move(Feature before, Feature after) => _do(MoveFeatureCmd(before, after));
 
+  /// Selected feature if its layer may be edited.
+  Feature? get editable {
+    final f = state.selected;
+    if (f == null) return null;
+    final l = state.layerById(f.layerId);
+    return l == null || !l.visible || l.locked ? null : f;
+  }
+
+  /// Change colour and/or width of the selected drawing (one undo step).
+  void restyleSelected({int? color, double? widthRef}) {
+    final f = editable;
+    if (f == null) return;
+    final s = StyleSpec(color: color ?? f.style.color, widthRef: widthRef ?? f.style.widthRef);
+    if (s.color == f.style.color && s.widthRef == f.style.widthRef) return;
+    move(f, f.withStyle(s));
+  }
+
   void select(String? id) => state = state.copyWith(selectedId: id);
 
   // layers
@@ -329,8 +346,20 @@ class ProjectNotifier extends Notifier<ProjectState> {
     _do(AddLayerCmd(layer, next.activeLayerId));
   }
 
-  void _updateLayer(String id, Layer Function(Layer) f) => state = state.copyWith(
-      layers: [for (final l in state.layers) l.id == id ? f(l) : l]);
+  void _updateLayer(String id, Layer Function(Layer) f) {
+    state = state.copyWith(layers: [for (final l in state.layers) l.id == id ? f(l) : l]);
+    // a hidden/locked layer cannot keep an editable selection
+    if (state.selectedId != null && editable == null) select(null);
+  }
+
+  /// Move a layer in the drawing order (0 = bottom).
+  void reorderLayer(int from, int to) {
+    final l = [...state.layers];
+    if (from < 0 || from >= l.length) return;
+    final x = l.removeAt(from);
+    l.insert(to.clamp(0, l.length), x);
+    state = state.copyWith(layers: l);
+  }
 
   void toggleVisible(String id) => _updateLayer(id, (l) => l.copyWith(visible: !l.visible));
   void toggleLocked(String id) => _updateLayer(id, (l) => l.copyWith(locked: !l.locked));

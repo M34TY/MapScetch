@@ -1,9 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../spike/input_test_screen.dart' show InputTestScreen;
+import '../map/basemap.dart';
 import '../state/settings.dart';
-import 'map_screen.dart' show MapScreen;
+import 'pen_test_screen.dart' show InputTestScreen;
+
+/// Keep in step with `version:` in pubspec.yaml (checked by a test).
+const kAppVersion = '1.0.0';
+const kPrivacyUrl =
+    'https://github.com/M34TY/MapScetch/blob/ccr-3879ce5a-5slpbw/docs/PRIVACY.md';
+
+Future<void> _open(String url) =>
+    launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -58,25 +67,51 @@ class SettingsScreen extends ConsumerWidget {
             onSelectionChanged: (v) => n.setUnits(v.first),
           ),
         ),
-        const _Header('Developer'),
-        ListTile(
-          leading: const Icon(Icons.speed),
-          title: const Text('Perf spike'),
-          onTap: () => Navigator.of(context)
-              .push(MaterialPageRoute<void>(builder: (_) => const MapScreen())),
+        const _Header('Help'),
+        const ListTile(
+          leading: Icon(Icons.touch_app_outlined),
+          title: Text('Gestures'),
+          subtitle: Text(
+              'Two fingers: move, zoom and rotate. In "Stylus only" one finger moves the map.\n'
+              'S Pen side button: hold while drawing to erase.\n'
+              'Line, polygon, measure: tap points, then Done or double-tap.\n'
+              'Select: drag to move, use the round handle to rotate, tap a color or size to change it.\n'
+              'Size button: long press for presets.'),
         ),
         ListTile(
           leading: const Icon(Icons.edit),
-          title: const Text('S Pen input test'),
+          title: const Text('Pen test'),
+          subtitle: const Text('Check what the app sees from your pen, side button and fingers'),
           onTap: () => Navigator.of(context)
               .push(MaterialPageRoute<void>(builder: (_) => const InputTestScreen())),
         ),
+        const _Header('Map sources'),
+        for (final b in baseMaps)
+          ListTile(
+            dense: true,
+            title: Text(b.name),
+            subtitle: Text('© ${b.attribution}'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => _open(b.attributionUrl),
+          ),
         const _Header('About'),
+        ListTile(
+          leading: const Icon(Icons.privacy_tip_outlined),
+          title: const Text('Privacy policy'),
+          trailing: const Icon(Icons.open_in_new, size: 18),
+          onTap: () => _open(kPrivacyUrl),
+        ),
+        ListTile(
+          leading: const Icon(Icons.description_outlined),
+          title: const Text('Open-source licenses'),
+          onTap: () => showLicensePage(
+              context: context, applicationName: 'MapScetch', applicationVersion: kAppVersion),
+        ),
         const ListTile(
+          leading: Icon(Icons.info_outline),
           title: Text('MapScetch'),
-          subtitle: Text(
-              'Map data © OpenStreetMap contributors. Imagery © their respective providers. '
-              'Stylus-first drawing on maps.'),
+          subtitle: Text('Version $kAppVersion\n'
+              'Measurements are indicative; not for surveying, legal or safety-critical use.'),
         ),
       ]),
     );

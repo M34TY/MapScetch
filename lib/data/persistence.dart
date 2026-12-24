@@ -87,6 +87,8 @@ class PersistenceController with WidgetsBindingObserver {
     final d = repo.load(id);
     if (d == null) return false;
     _ref.read(projectProvider.notifier).load(d);
+    // never write the previous project's view into this one
+    _camera = d.camera ?? _camera;
     repo.setKv(_lastProjectKey, id);
     status.value = SaveStatus.saved;
     return true;

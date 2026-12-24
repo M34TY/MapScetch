@@ -89,10 +89,10 @@ class _MeasureLabelsState extends State<MeasureLabels> {
       Offset anchor;
       if (f.area) {
         if (pts.length < 3) continue;
-        totalText = formatArea(polygonArea(pts), units: widget.units);
+        totalText = formatArea(f.areaM2, units: widget.units);
         anchor = cam.latLngToScreenOffset(polygonCentroid(pts));
       } else {
-        totalText = formatLength(pathLength(pts), mpp, units: widget.units);
+        totalText = formatLength(f.length, mpp, units: widget.units);
         anchor = _alongPath(sp, 0.5);
       }
       if (view.contains(anchor)) {
@@ -103,9 +103,8 @@ class _MeasureLabelsState extends State<MeasureLabels> {
       final n = f.area ? pts.length : pts.length - 1;
       if (n > 1 || f.area) {
         for (var i = 0; i < n; i++) {
-          final a = pts[i], b = pts[(i + 1) % pts.length];
           final sa = sp[i], sb = sp[(i + 1) % pts.length];
-          final text = formatLength(geodesicDistance(a, b), mpp, units: widget.units);
+          final text = formatLength(f.segments[i], mpp, units: widget.units);
           final size = _measure(text, false);
           final screenLen = (sb - sa).distance;
           if (screenLen < size.width + 16) continue;
@@ -183,18 +182,16 @@ class _MeasureLabelsState extends State<MeasureLabels> {
 }
 
 String measureDetailText(MeasureFeature f, {Units units = Units.metric}) {
-  final pts = f.points;
   final b = StringBuffer();
-  final n = f.area ? pts.length : pts.length - 1;
-  for (var i = 0; i < n; i++) {
-    final d = geodesicDistance(pts[i], pts[(i + 1) % pts.length]);
+  for (var i = 0; i < f.segments.length; i++) {
+    final d = f.segments[i];
     b.writeln('Segment ${i + 1}: ${formatLengthExact(d, units: units)}');
   }
   if (f.area) {
-    b.writeln('Perimeter: ${formatLengthExact(pathLength(pts, closed: true), units: units)}');
-    b.writeln('Area: ${formatArea(polygonArea(pts), units: units)}');
+    b.writeln('Perimeter: ${formatLengthExact(f.length, units: units)}');
+    b.writeln('Area: ${formatArea(f.areaM2, units: units)}');
   } else {
-    b.writeln('Total: ${formatLengthExact(pathLength(pts), units: units)}');
+    b.writeln('Total: ${formatLengthExact(f.length, units: units)}');
   }
   return b.toString().trimRight();
 }

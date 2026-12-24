@@ -133,3 +133,12 @@ See executive plan §8. Also: crash reporter choice, code license, trademark/Pla
 - Share screenshot: captures map + drawings + labels (not the toolbar), forces the full attribution text into the image, shares PNG via system share sheet.
 - Manifest: INTERNET (was missing from the main manifest → release builds would show no tiles), network state, fine/coarse location. minSdk 26.
 - Not done: TalkBack pass on a real device, layer reorder, restyle after drawing, GeoJSON export, Play Store checklist items.
+
+## 19. Version 1.0 (supersedes earlier sections where they differ)
+- Scope and status per requirement: `REQUIREMENTS_V1.md`. Release steps: `RELEASE.md`.
+- `Feature.transformed(map, style)` is the one copy primitive; move, rotate and restyle build on it, each a single undo step.
+- Rotate handle: geometry in `rotateHandle()`, shared by the widget that draws it and the input layer that hit-tests it.
+- Pen side button or eraser tip: `_strokeTool` overrides the tool for one stroke.
+- Circle ring uses the Vincenty direct solution, so it matches the stored radius.
+- Offline tiles: `OfflineTileClient` answers 304 for conditional requests when the network fails, so flutter_map shows expired cached tiles.
+- `MapAdapter`, perf spike and `lib/spike` removed (the go decision was made in phase 0).

@@ -93,6 +93,7 @@ class SqliteRepository implements ProjectRepository {
 
   void _migrate() {
     final v = db.select('PRAGMA user_version').first.columnAt(0) as int;
+    if (v >= schemaVersion) return; // current, or written by a newer app version
     db.execute('BEGIN');
     try {
       if (v < 1) {
