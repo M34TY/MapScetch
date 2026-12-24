@@ -25,7 +25,7 @@ Status: **T** = automated test, **D** = confirmed by the user on the Tab S9+, **
 | 16 | Drawing works offline; map areas seen before stay visible, **also after the cache expires** | T, O |
 | 17 | Locate me, scale bar, attribution, share screenshot, **GeoJSON export** | T export, O |
 | 18 | Light, dark and sun theme, left-handed layout, large buttons, metric/imperial | T, O |
-| 19 | Release: own icon, signed APK + AAB, privacy policy, licenses, store texts | see RELEASE.md |
+| 19 | Release: own icon, signed APK + AAB, privacy policy, licenses, store texts | built and signed; release APK starts and restarts on an Android 14 emulator; O on the tablet |
 
 **Bold** = added or changed in this review.
 

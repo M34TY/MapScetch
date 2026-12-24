@@ -14,6 +14,9 @@ Local build: put the keystore in `android/` and create `android/key.properties` 
 
 CI builds APK + AAB on every push (artifact `mapscetch-release`). Without the secrets they are unsigned and cannot be installed.
 
+Certificate SHA-256 of the release key (check with `apksigner verify --print-certs`):
+`290e19c06166c74c3c216c1640469e7f92ea887216fd599eca9e4ba687fe4803`
+
 ## Each release
 1. Raise `version:` in `pubspec.yaml` (`1.0.1+2`; the number after + must always go up) and `kAppVersion`.
 2. Check on the tablet: every map loads, draw/erase/measure, kill and reopen, install over the previous version.
